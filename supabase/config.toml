@@ -1,0 +1,5 @@
+project_id = "forge"
+
+# Called by the scheduler, which proves itself with FORGE_CRON_SECRET instead of a user login.
+[functions.forge-daily]
+verify_jwt = false
