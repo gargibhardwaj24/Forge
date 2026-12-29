@@ -34,7 +34,7 @@ device, a daily GitHub check, and a weekly email when something goes quiet. Run 
 Signing in also connects the person's public repos. Forge doesn't ask GitHub for access to private ones; for
 those, add a read-only token on Forge's GitHub page.
 
-Email links are still there under "Use an email link instead", but Supabase's built-in mailer only sends to members
+Email links are still there under "or use an email link", but Supabase's built-in mailer only sends to members
 of your Supabase team, about 2 an hour. Friends should use GitHub.
 
 ## 2. Let Forge read your repos (AI)

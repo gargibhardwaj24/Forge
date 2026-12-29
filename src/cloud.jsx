@@ -1,12 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { syncOnce } from './lib/cloudsync';
+import { SUPABASE_KEY as KEY, SUPABASE_URL as URL_, hasAccounts as configured } from './lib/config';
 import { isUntouchedSample } from './lib/seed';
 import { nowISO } from './lib/util';
 import { useStore, useToast } from './store';
 
-const URL_ = import.meta.env.VITE_SUPABASE_URL;
-const KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-const configured = Boolean(URL_ && KEY);
 const POLL_MS = 5 * 60 * 1000;
 const Ctx = createContext(null);
 
@@ -24,7 +22,26 @@ try {
 } catch {
   /* storage blocked */
 }
+// With no saved session and no sign-in to finish, there is nothing to wait for: show the landing page at once.
+const maybeSignedIn = () => {
+  if (back.has('access_token')) return true;
+  try {
+    return Object.keys(localStorage).some((k) => /^sb-.+-auth-token/.test(k));
+  } catch {
+    return false;
+  }
+};
 if (linkError && window.location.search) window.history.replaceState(null, '', window.location.pathname);
+
+/** Someone went to GitHub and came back without signing in. */
+// eslint-disable-next-line react-refresh/only-export-components
+export const forgetSignIn = () => {
+  try {
+    sessionStorage.removeItem(STARTED);
+  } catch {
+    /* storage blocked */
+  }
+};
 
 /** The token from a GitHub sign-in that just finished. Handed out once, so disconnecting later sticks. */
 // eslint-disable-next-line react-refresh/only-export-components
@@ -74,7 +91,7 @@ export function CloudProvider({ children }) {
   const { state, cloudApply, replace } = useStore();
   const toast = useToast();
   const [user, setUser] = useState(null);
-  const [ready, setReady] = useState(!configured);
+  const [ready, setReady] = useState(() => !configured || !maybeSignedIn());
   const [settings, setSettings] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [syncedAt, setSyncedAt] = useState(null);

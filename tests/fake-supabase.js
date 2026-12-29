@@ -131,8 +131,10 @@ if (process.argv[1]?.endsWith('fake-supabase.js')) {
   const out = new URL('../node_modules/.cache/forge-read.mjs', import.meta.url);
   await build({ entryPoints: ['server/read-entry.js'], bundle: true, format: 'esm', outfile: fileURLToPath(out) });
   const user = { id: '00000000-0000-4000-8000-000000000001', email: 'demo@example.test', user_metadata: { user_name: 'octodemo' } };
+  // A second account, to check by hand that the two never see each other's projects.
+  const other = { id: '00000000-0000-4000-8000-000000000002', email: 'friend@example.test', user_metadata: { user_name: 'octofriend' } };
   const functions = {};
-  const { url } = await startFake({ port: 54999, users: [user], functions });
+  const { url } = await startFake({ port: 54999, users: [user, other], functions });
   const env = { SUPABASE_URL: url, SUPABASE_SECRET_KEYS: JSON.stringify({ default: SECRET }), GROQ_API_KEY: 'test' };
   globalThis.Deno = { env: { get: (k) => env[k] }, serve: (h) => (functions['forge-read'] = h) };
   const real = globalThis.fetch;

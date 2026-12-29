@@ -1,10 +1,8 @@
 import { Github, Lock, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
-import { GitHubSignIn } from '../components/GitHubSignIn';
 import { StatusTag } from '../components/ui';
 import { ACTIVE_REPO_DAYS, repoOf } from '../lib/github';
 import { navigate } from '../lib/router';
-import { useCloud } from '../cloud';
 import { useGitHub } from '../github';
 import { useStore, useToast } from '../store';
 import { cls, daysSince, relTime } from '../lib/util';
@@ -95,7 +93,6 @@ function RepoRow({ repo, onTrack, linkedTo }) {
 
 export default function GitHubPage() {
   const gh = useGitHub();
-  const cloud = useCloud();
   const { projects } = useStore();
   const toast = useToast();
   const [showAll, setShowAll] = useState(false);
@@ -141,14 +138,6 @@ export default function GitHubPage() {
               <b>Repos you’re pushing to but not tracking</b> show up here, ready to add.
             </li>
           </ul>
-          {cloud.configured && cloud.ready && !cloud.user && (
-            <div className="gh-connect">
-              <GitHubSignIn />
-              <p className="field-help">
-                Signs you in to Forge and connects your public repos in one step. Or connect without an account:
-              </p>
-            </div>
-          )}
           <Connect />
         </>
       ) : (

@@ -177,6 +177,19 @@ export default function Home() {
         </ul>
       )}
 
+      {projects.length === 0 ? (
+        <section className="first">
+          <h2>Start with something you’re already building.</h2>
+          <p className="muted">
+            {gh.connected
+              ? 'Pick a repo and Forge will work out where it stands. Or type an idea above.'
+              : 'Connect GitHub and Forge will work out where your repos stand. Or type an idea above.'}
+          </p>
+          <a href="#/github" className="pill solid">
+            {gh.connected ? 'Choose from your repos' : 'Connect GitHub'}
+          </a>
+        </section>
+      ) : (
       <div className="home-cols">
         <section>
           <div className="section-head">
@@ -235,6 +248,7 @@ export default function Home() {
           {recent.length ? <Timeline events={recent} showProject /> : <p className="muted">No activity yet.</p>}
         </section>
       </div>
+      )}
     </div>
   );
 }

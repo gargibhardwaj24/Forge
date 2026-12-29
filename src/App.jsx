@@ -1,17 +1,23 @@
 import { Menu, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import CommandPalette from './components/CommandPalette';
+import Logo from './components/Logo';
 import Sidebar from './components/Sidebar';
 import { Empty } from './components/ui';
+import { useCloud } from './cloud';
 import { useRoute } from './lib/router';
 import AccountPage from './pages/AccountPage';
 import GitHubPage from './pages/GitHubPage';
 import Home from './pages/Home';
+import Landing from './pages/Landing';
 import { ArchivePage, Built, Ideas, Ongoing, Review } from './pages/Lists';
 import ProjectPage from './pages/ProjectPage';
+import { useStore } from './store';
 
 export default function App() {
   const { path, query } = useRoute();
+  const cloud = useCloud();
+  const { state } = useStore();
   const [palette, setPalette] = useState(false);
   const [nav, setNav] = useState(false);
 
@@ -30,6 +36,29 @@ export default function App() {
     window.scrollTo(0, 0);
     setNav(false);
   }, [path]);
+
+  // With accounts on, nothing of the app shows until you're signed in and your own projects have loaded.
+  if (cloud.configured && cloud.ready && !cloud.user) return <Landing />;
+  if (cloud.configured && (!cloud.ready || state.base?.userId !== cloud.user.id))
+    return (
+      <div className="opening" role="status">
+        {cloud.user && cloud.error && !cloud.syncing ? (
+          <>
+            <p>Couldn’t open your projects: {cloud.error}</p>
+            <div className="pills">
+              <button className="pill" onClick={cloud.sync}>
+                Try again
+              </button>
+              <button className="pill ghost" onClick={cloud.signOut}>
+                Sign out
+              </button>
+            </div>
+          </>
+        ) : (
+          <p className="muted opening-wait">Opening Forge…</p>
+        )}
+      </div>
+    );
 
   let page;
   if (path === '/') page = <Home />;
@@ -58,7 +87,7 @@ export default function App() {
           <button className="icon-btn" onClick={() => setNav(true)} aria-label="Open menu">
             <Menu size={18} />
           </button>
-          <span className="brand-name">Forge</span>
+          <Logo size={22} />
           <button className="icon-btn" onClick={() => setPalette(true)} aria-label="Search">
             <Search size={18} />
           </button>

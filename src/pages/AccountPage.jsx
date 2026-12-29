@@ -1,81 +1,8 @@
 import { useState } from 'react';
-import { GitHubSignIn } from '../components/GitHubSignIn';
 import { useCloud } from '../cloud';
 import { useGitHub } from '../github';
 import { useToast } from '../store';
 import { relTime } from '../lib/util';
-
-function SignIn() {
-  const { error } = useCloud();
-  const [byEmail, setByEmail] = useState(false);
-
-  return (
-    <>
-      <div className="gh-connect">
-        <GitHubSignIn />
-        <p className="field-help">
-          Also connects your public repos. Forge can’t change anything on GitHub. Projects in this browser move into
-          your account; untouched sample projects are left out.
-        </p>
-        {error && <p className="error">{error}</p>}
-        {!byEmail && (
-          <button className="link-btn muted" onClick={() => setByEmail(true)}>
-            Use an email link instead
-          </button>
-        )}
-      </div>
-      {byEmail && <EmailSignIn />}
-    </>
-  );
-}
-
-function EmailSignIn() {
-  const { signIn } = useCloud();
-  const [email, setEmail] = useState('');
-  const [sent, setSent] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState('');
-
-  if (sent)
-    return (
-      <div className="gh-connect">
-        <p className="muted">
-          Sign-in link sent to <span className="hl">{sent}</span>. Open it on any device where you want Forge.
-        </p>
-        <button className="link-btn muted" onClick={() => setSent('')}>
-          Use a different address
-        </button>
-      </div>
-    );
-
-  return (
-    <form
-      className="gh-connect"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        setBusy(true);
-        setProblem('');
-        try {
-          await signIn(email.trim());
-          setSent(email.trim());
-        } catch (err) {
-          setProblem(err.message);
-        }
-        setBusy(false);
-      }}
-    >
-      <label className="field">
-        <span className="label">Email</span>
-        <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
-        <span className="field-help">No password: you get a link that signs you in.</span>
-      </label>
-      {problem && <p className="error">{problem}</p>}
-      <button className="pill solid" disabled={busy || !email.trim()}>
-        {busy ? 'Sending…' : 'Email me a sign-in link'}
-      </button>
-    </form>
-  );
-}
 
 function PrivateRepos() {
   const { settings, saveServerToken } = useCloud();
@@ -135,8 +62,6 @@ export default function AccountPage() {
           Forge isn’t connected to a database yet, so everything is saved in this browser only. The steps are in
           SETUP.md in the project folder.
         </p>
-      ) : !cloud.ready ? null : !user ? (
-        <SignIn />
       ) : (
         <>
           <div className="gh-status">

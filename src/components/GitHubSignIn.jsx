@@ -1,11 +1,22 @@
 import { Github } from 'lucide-react';
-import { useState } from 'react';
-import { useCloud } from '../cloud';
+import { useEffect, useState } from 'react';
+import { forgetSignIn, useCloud } from '../cloud';
 
 export function GitHubSignIn() {
   const { signInWithGitHub } = useCloud();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+
+  // Pressing Back from GitHub restores this page exactly as it was left, busy button included.
+  useEffect(() => {
+    const back = (e) => {
+      if (!e.persisted) return;
+      forgetSignIn();
+      setBusy(false);
+    };
+    window.addEventListener('pageshow', back);
+    return () => window.removeEventListener('pageshow', back);
+  }, []);
 
   const go = async () => {
     setBusy(true);

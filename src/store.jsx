@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState } from 'react';
+import { hasAccounts } from './lib/config';
 import { STATUS } from './lib/constants';
 import { seed } from './lib/seed';
 import { applyGitHub } from './lib/github';
@@ -20,8 +21,9 @@ function init() {
   } catch {
     /* fall through to sample data */
   }
+  // Samples are only for running without accounts; a new account starts with your own projects.
   // No sync base here on purpose: a wiped browser must not look like "deleted everything" to the account.
-  return { projects: seed().map(withProgress) };
+  return { projects: hasAccounts ? [] : seed().map(withProgress) };
 }
 
 const ev = (type, text = '', meta) => ({ id: uid(), at: nowISO(), type, text, ...(meta ? { meta } : {}) });

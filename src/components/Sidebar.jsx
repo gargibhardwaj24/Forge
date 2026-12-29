@@ -6,6 +6,7 @@ import { useStore, useToast } from '../store';
 import { useCloud } from '../cloud';
 import { useGitHub } from '../github';
 import { cls, relTime } from '../lib/util';
+import Logo from './Logo';
 
 const NAV = [
   { to: '/', label: 'Home', icon: House },
@@ -62,8 +63,7 @@ export default function Sidebar({ path, open, onClose, onSearch }) {
       <div className={cls('scrim', open && 'show')} onClick={onClose} />
       <aside className={cls('sidebar', open && 'open')}>
         <div className="brand">
-          <span className="brand-mark">F</span>
-          <span className="brand-name">Forge</span>
+          <Logo size={26} />
           <button className="icon-btn only-mobile" onClick={onClose} aria-label="Close menu">
             <X size={16} />
           </button>
