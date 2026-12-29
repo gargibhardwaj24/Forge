@@ -7,8 +7,9 @@ import { useGitHub } from '../github';
 import { commitDays, localDay, parseRepo } from '../lib/github';
 import { AutoTextarea, Empty, Inline, LinkIcon, Progress } from '../components/ui';
 import { ACTIVE, GROUPS, LIFECYCLE, STALE_DAYS, STATUS, STATUS_ORDER, groupOf } from '../lib/constants';
-import { focusDraft, nextDraft } from '../lib/drafts';
+import { nextDraft } from '../lib/drafts';
 import { idleDays, lastContext, workDays } from '../lib/insights';
+import { readingDue } from '../lib/reading';
 import { navigate } from '../lib/router';
 import { useStore, useToast } from '../store';
 import { cls, daysSince, fmtDate, linkMeta, normalizeUrl, relTime } from '../lib/util';
@@ -89,9 +90,53 @@ function Draft({ draft, onUse, onDismiss }) {
   );
 }
 
+/** Where the project stands according to its repo, and why. */
+function Reading({ p }) {
+  const gh = useGitHub();
+  const { user, configured } = useCloud();
+  const r = p.reading;
+  if (!p.github?.repo || p.github.missing || p.status === 'archived') return null;
+  const busy = gh.reading === p.id;
+  const queued = !busy && !gh.readError && readingDue(p);
+
+  if (!user)
+    return configured ? (
+      <p className="reading-foot faint">
+        <a href="#/account" className="u">Sign in</a> and Forge reads this repo to work out its stage and progress.
+      </p>
+    ) : null;
+
+  return (
+    <section className="reading" aria-live="polite">
+      {r && <p className="reading-text">{r.summary}</p>}
+      {r?.reasons.length > 0 && (
+        <ul>
+          {r.reasons.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
+      )}
+      <p className="reading-foot faint">
+        {busy
+          ? 'Reading the repo…'
+          : r
+            ? `Read from the repo ${relTime(r.at)}${r.confidence === 'low' ? ', but there wasn’t much to go on' : ''}`
+            : queued
+              ? 'In line to be read, about one repo a minute'
+              : 'Not read yet'}
+        {!busy && (
+          <button className="link-btn" disabled={Boolean(gh.reading)} onClick={() => gh.read(p.id)}>
+            {r ? 'Read again' : 'Read it now'}
+          </button>
+        )}
+      </p>
+      {gh.readError && !busy && <p className="error small">{gh.readError}</p>}
+    </section>
+  );
+}
+
 function NowPanel({ p, autoLog }) {
   const { setFocus, update, nextDone, log, dismissDraft } = useStore();
-  const fd = focusDraft(p);
   const nd = nextDraft(p);
   const toast = useToast();
   const [text, setText] = useState('');
@@ -119,11 +164,6 @@ function NowPanel({ p, autoLog }) {
           onCommit={(t) => setFocus(p.id, t)}
           placeholder="What are you in the middle of?"
           className="now-input"
-        />
-        <Draft
-          draft={fd}
-          onUse={() => setFocus(p.id, fd.text, true)}
-          onDismiss={() => dismissDraft(p.id, 'focus', fd.text)}
         />
         {p.github?.latestCommit && (
           <a className="now-commit truncate" href={p.github.latestCommit.url} target="_blank" rel="noreferrer">
@@ -398,7 +438,8 @@ function Activity({ p }) {
 
 function Props({ p }) {
   const { setStatus, setProgress, update, remove } = useStore();
-  const auto = p.milestones.length > 0 && !p.manualProgress && p.status !== 'shipped';
+  const source = p.reading ? 'the repo' : p.milestones.length > 0 ? 'milestones' : null;
+  const auto = source && !p.manualProgress && p.status !== 'shipped';
   const [prog, setProg] = useState(p.progress);
   useEffect(() => setProg(p.progress), [p.progress]);
   const commit = () => prog !== p.progress && setProgress(p.id, prog);
@@ -443,9 +484,9 @@ function Props({ p }) {
           <span className="mono">{prog}%</span>
           </div>
           )}
-          {p.milestones.length > 0 && p.status !== 'shipped' && (
+          {source && p.status !== 'shipped' && (
             <button className="link-btn muted small" onClick={() => update(p.id, { manualProgress: auto })}>
-              {auto ? 'From milestones · set by hand' : 'Set by hand · use milestones'}
+              {auto ? `From ${source} · set by hand` : `Set by hand · use ${source}`}
             </button>
           )}
         </dd>
@@ -590,6 +631,7 @@ export default function ProjectPage({ id, query }) {
       <Lifecycle p={p} />
       <Suggestion p={p} />
       <EmailAction p={p} to={query.get('do')} />
+      <Reading p={p} />
 
       {ACTIVE.includes(p.status) && idle >= STALE_DAYS && (
         <p className="callout">

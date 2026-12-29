@@ -4,15 +4,16 @@
  * REST and Auth APIs for Forge. Run directly (node tests/fake-supabase.js) to use the app against it.
  */
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 
 export const SECRET = 'sb_secret_test';
 const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 export const tokenFor = (id, email) =>
   `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: id, email, role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 86400 })}.sig`;
 
-export async function startFake({ port = 0, users }) {
+export async function startFake({ port = 0, users, functions = {} }) {
   const pg = new PGlite();
   await pg.exec(`
     create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
@@ -20,7 +21,8 @@ export async function startFake({ port = 0, users }) {
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.uid', true), '')::uuid $$;
     grant usage on schema auth, public to anon, authenticated, service_role;
     grant execute on function auth.uid() to anon, authenticated, service_role;`);
-  await pg.exec(readFileSync(new URL('../supabase/migrations/20261228000000_forge.sql', import.meta.url), 'utf8'));
+  const dir = new URL('../supabase/migrations/', import.meta.url);
+  for (const f of readdirSync(dir).sort()) await pg.exec(readFileSync(new URL(f, dir), 'utf8'));
   for (const u of users) await pg.query('insert into auth.users values ($1, $2)', [u.id, u.email]);
 
   const ident = (s) => {
@@ -38,10 +40,11 @@ export async function startFake({ port = 0, users }) {
     const name = url.pathname.replace('/rest/v1/', '');
     if (name.startsWith('rpc/')) {
       const args = Object.entries(body || {});
-      await as(who.role, who.uid, (tx) =>
-        tx.query(`select public.${ident(name.slice(4))}(${args.map(([k], i) => `${ident(k)} => $${i + 1}`).join(',')})`, args.map(([, v]) => v)),
+      const { rows } = await as(who.role, who.uid, (tx) =>
+        tx.query(`select public.${ident(name.slice(4))}(${args.map(([k], i) => `${ident(k)} => $${i + 1}`).join(',')}) as value`, args.map(([, v]) => v)),
       );
-      return [204];
+      const value = Object.values(rows[0])[0];
+      return value === '' || value === null ? [204] : [200, value];
     }
     const params = [];
     const where = [];
@@ -81,6 +84,13 @@ export async function startFake({ port = 0, users }) {
     };
     if (req.method === 'OPTIONS') return send(204);
     const url = new URL(req.url, 'http://x');
+    if (url.pathname.startsWith('/functions/v1/')) {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const out = await functions[url.pathname.slice(14)](new Request(url, { method: req.method, headers: req.headers, body: Buffer.concat(chunks) }));
+      res.writeHead(out.status, Object.fromEntries(out.headers));
+      return res.end(await out.text());
+    }
     let raw = '';
     for await (const c of req) raw += c;
     const body = raw ? JSON.parse(raw) : null;
@@ -90,8 +100,16 @@ export async function startFake({ port = 0, users }) {
       if (req.headers.apikey === SECRET) who = { role: 'service_role' };
       else if (jwt) who = { role: 'authenticated', uid: JSON.parse(Buffer.from(jwt, 'base64url')).sub };
 
+      if (url.pathname === '/auth/v1/settings') return send(200, { external: { github: true, email: true } });
+      if (url.pathname === '/auth/v1/authorize') {
+        const [u] = users;
+        const back = url.searchParams.get('redirect_to');
+        res.writeHead(302, { Location: `${back}#access_token=${tokenFor(u.id, u.email)}&refresh_token=x&expires_in=86400&token_type=bearer&provider_token=gho_test` });
+        return res.end();
+      }
       if (url.pathname === '/auth/v1/user') {
-        const u = users.find((x) => x.id === who.uid);
+        const sub = jwt && JSON.parse(Buffer.from(jwt, 'base64url')).sub;
+        const u = users.find((x) => x.id === sub);
         return u ? send(200, { ...u, aud: 'authenticated', role: 'authenticated' }) : send(401, { msg: 'no user' });
       }
       if (url.pathname.startsWith('/auth/v1/admin/users/')) return send(200, users.find((u) => url.pathname.endsWith(u.id)));
@@ -107,8 +125,29 @@ export async function startFake({ port = 0, users }) {
   return { url: `http://127.0.0.1:${server.address().port}`, pg, as, close: async () => { server.close(); await pg.close(); } };
 }
 
+// Standalone: runs the real reader function against a canned AI answer, for trying the app by hand.
 if (process.argv[1]?.endsWith('fake-supabase.js')) {
-  const user = { id: '00000000-0000-4000-8000-000000000001', email: 'demo@example.test' };
-  const { url } = await startFake({ port: 54999, users: [user] });
+  const { build } = await import('esbuild');
+  const out = new URL('../node_modules/.cache/forge-read.mjs', import.meta.url);
+  await build({ entryPoints: ['server/read-entry.js'], bundle: true, format: 'esm', outfile: fileURLToPath(out) });
+  const user = { id: '00000000-0000-4000-8000-000000000001', email: 'demo@example.test', user_metadata: { user_name: 'octodemo' } };
+  const functions = {};
+  const { url } = await startFake({ port: 54999, users: [user], functions });
+  const env = { SUPABASE_URL: url, SUPABASE_SECRET_KEYS: JSON.stringify({ default: SECRET }), GROQ_API_KEY: 'test' };
+  globalThis.Deno = { env: { get: (k) => env[k] }, serve: (h) => (functions['forge-read'] = h) };
+  const real = globalThis.fetch;
+  globalThis.fetch = async (u, init) => {
+    if (!String(u).startsWith('https://api.groq.com')) return real(u, init);
+    await new Promise((r) => setTimeout(r, 1500));
+    const text = JSON.stringify({
+      summary: 'The crawler and link graph work end to end. Login is half done: signup exists, but sessions don\u2019t refresh yet, and there is no deployment.',
+      reasons: ['src/crawler.js and src/graph.js are complete and used by the UI', 'The last 3 commits all touch src/auth', 'No deploy config or release'],
+      stage: 'building', stage_reason: 'The core features exist in code, but nothing is deployed', progress: 55, confidence: 'medium',
+      description: 'Maps a site\u2019s links and flags broken pages', focus: 'login with refresh tokens', next_action: 'Add the /auth/refresh route and rotate tokens',
+      milestones: [['Crawler core', true], ['Link graph', true], ['Accounts and login', false], ['Deploy a public beta', false]].map(([title, done]) => ({ id: '', title, done })),
+    });
+    return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: text } }] }), { headers: { 'Content-Type': 'application/json' } });
+  };
+  await import(out);
   console.log(`${url}\n#access_token=${tokenFor(user.id, user.email)}&refresh_token=x&expires_in=86400&token_type=bearer&type=magiclink`);
 }

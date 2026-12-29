@@ -591,3 +591,10 @@ input[type='range']::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
   .settings dt { padding-bottom: 0; }
   .settings dd { padding-top: 6px; }
 }
+
+.reading { max-width: 640px; margin: 26px 0 4px; }
+.reading-text { margin: 0; font-size: 17px; line-height: 1.55; color: var(--text); }
+.reading ul { margin: 12px 0 0; padding: 0; list-style: none; color: var(--text-2); font-size: 13.5px; }
+.reading li { padding: 3px 0 3px 16px; position: relative; overflow-wrap: anywhere; }
+.reading li::before { content: ''; position: absolute; left: 2px; top: 13px; width: 6px; height: 1px; background: var(--accent); }
+.reading-foot { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 12px 0 0; font-size: 12.5px; }

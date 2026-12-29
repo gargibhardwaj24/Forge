@@ -2,14 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { buildDigest } from '../server/digest';
 import { applyChanges, syncOnce } from '../src/lib/cloudsync';
 import { cleanCommit, focusDraft, focusFrom, nextDraft } from '../src/lib/drafts';
-import { applyGitHub } from '../src/lib/github';
+import { adoptsSignIn, applyGitHub } from '../src/lib/github';
 import { lastContext } from '../src/lib/insights';
 import { merge3 } from '../src/lib/merge';
+import { fit, redact } from '../src/lib/evidence';
+import { applyReading, readingDue } from '../src/lib/reading';
 import { isUntouchedSample, seed } from '../src/lib/seed';
 import { nowISO, withProgress } from '../src/lib/util';
 import { ago, commit, project, repo } from './helpers';
 
 const ms = (id, done) => ({ id, title: id, done, doneAt: null });
+
+describe('signing in with GitHub', () => {
+  it('sets up the connection, but never replaces another username or your own token', () => {
+    expect(adoptsSignIn('Octo', {}, null)).toBe(true);
+    expect(adoptsSignIn('Octo', { username: 'octo', token: '' }, 'octo')).toBe(true);
+    expect(adoptsSignIn('Octo', { username: 'octo', token: 'old', via: 'signin' }, 'octo')).toBe(true);
+    expect(adoptsSignIn('Octo', { username: 'octo', token: 'mine', via: 'token' }, 'octo')).toBe(false);
+    expect(adoptsSignIn('Octo', { username: 'octo', token: 'mine' }, 'octo')).toBe(false); // saved before `via` existed
+    expect(adoptsSignIn('Octo', { username: 'work-account' }, null)).toBe(false);
+    expect(adoptsSignIn('Octo', {}, 'work-account')).toBe(false);
+  });
+});
 
 describe('progress', () => {
   it('follows milestones, unless set by hand, shipped, or without milestones', () => {
@@ -175,5 +189,59 @@ describe('weekly email', () => {
     expect(d.text).toContain('Next: refresh endpoint');
     expect(d.text).toContain('https://x.app/#/p/p1?do=paused');
     expect(d.html).not.toContain('<b>auth');
+  });
+});
+
+describe('AI reading applied', () => {
+  const github = { repo: 'me/x', pushedAt: 'v2' };
+  const r = (o) => ({ repo: 'me/x', pushedAt: 'v2', sha: 'abc', commitAt: ago(1), commits: 9, stage: 'building', stageReason: 'code exists', progress: 60, confidence: 'medium', description: 'd', focus: 'login', nextAction: 'ship it', summary: 's', reasons: [], milestones: [], ...o });
+  const go = (p, o) => applyReading(project({ github, ...p }), r(o), nowISO());
+  const byHand = (type, d, meta) => ({ id: 'x', at: ago(d), type, text: 'mine', meta });
+
+  it('fills everything in by itself and logs why', () => {
+    const p = go({ status: 'idea' });
+    expect(p).toMatchObject({ status: 'building', progress: 60, currentFocus: 'login', nextAction: 'ship it' });
+    expect(p.timeline.find((e) => e.type === 'status')).toMatchObject({ text: 'code exists', meta: { to: 'building' } });
+  });
+  it('ships only when sure, and never moves a stage backwards', () => {
+    expect(go({}, { stage: 'shipped' }).status).toBe('building');
+    expect(go({}, { stage: 'shipped', confidence: 'high' })).toMatchObject({ status: 'shipped', progress: 100 });
+    expect(go({ status: 'shipped' }, { stage: 'building' }).status).toBe('shipped');
+  });
+  it('leaves your own changes alone until there are newer commits', () => {
+    const mine = { status: 'planned', currentFocus: 'mine', nextAction: 'mine', nextSetAt: ago(0.5), timeline: [byHand('status', 0.5, { from: 'building', to: 'planned' }), byHand('focus', 0.5)] };
+    expect(go(mine)).toMatchObject({ status: 'planned', currentFocus: 'mine', nextAction: 'mine' });
+    expect(go(mine, { commitAt: ago(0.1) })).toMatchObject({ status: 'building', currentFocus: 'login', nextAction: 'ship it' });
+    expect(go({ manualProgress: true, progress: 20 }).progress).toBe(20);
+    expect(go({ status: 'archived' }).status).toBe('archived');
+  });
+  it('does not wake a project paused long ago', () => {
+    expect(go({ status: 'paused' }, { commitAt: ago(90) }).status).toBe('paused');
+  });
+  it('ticks and adds milestones without duplicating or resurrecting them', () => {
+    const p = go(
+      { milestones: [ms('a', false), ms('b', true), { ...ms('old', false), ai: true }], removedMilestones: ['Gone'] },
+      { milestones: [{ id: 'a', title: 'a', done: true }, { id: 'b', title: 'b', done: false }, { id: null, title: 'New', done: false }, { id: null, title: 'new!', done: false }, { id: null, title: 'gone', done: false }] },
+    );
+    expect(p.milestones.map((m) => [m.id, m.done])).toEqual([['a', true], ['b', true], ['ai:new', false]]);
+  });
+  it('is due once per push, at most hourly', () => {
+    const p = go({});
+    expect(readingDue(project({ github }))).toBe(true);
+    expect(readingDue(p)).toBe(false);
+    const pushed = { ...p, github: { ...github, pushedAt: 'v3' } };
+    expect(readingDue(pushed)).toBe(false);
+    expect(readingDue({ ...pushed, reading: { ...p.reading, at: ago(0.1) } })).toBe(true);
+  });
+  it('fits the evidence in the budget, giving spare room to long sections', () => {
+    const text = fit([{ title: 'A', weight: 1, body: 'short' }, { title: 'B', weight: 1, body: 'b'.repeat(9000) }, { title: 'C', weight: 1, body: '' }], 3000);
+    expect(text.length).toBeLessThanOrEqual(3000);
+    expect(text.length).toBeGreaterThan(2800);
+    expect(text).toContain('## A\nshort');
+    expect(text).not.toContain('## C');
+  });
+  it('removes secrets from what is sent', () => {
+    const fake = `ghp_${'a'.repeat(30)}`;
+    expect(redact(`x ${fake} mongodb://bob:pw123@host/db`)).toBe('x [redacted] mongodb://bob:[redacted]@host/db');
   });
 });

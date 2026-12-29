@@ -1,11 +1,36 @@
 import { useState } from 'react';
+import { GitHubSignIn } from '../components/GitHubSignIn';
 import { useCloud } from '../cloud';
 import { useGitHub } from '../github';
 import { useToast } from '../store';
 import { relTime } from '../lib/util';
 
 function SignIn() {
-  const { signIn, error } = useCloud();
+  const { error } = useCloud();
+  const [byEmail, setByEmail] = useState(false);
+
+  return (
+    <>
+      <div className="gh-connect">
+        <GitHubSignIn />
+        <p className="field-help">
+          Also connects your public repos. Forge can’t change anything on GitHub. Projects in this browser move into
+          your account; untouched sample projects are left out.
+        </p>
+        {error && <p className="error">{error}</p>}
+        {!byEmail && (
+          <button className="link-btn muted" onClick={() => setByEmail(true)}>
+            Use an email link instead
+          </button>
+        )}
+      </div>
+      {byEmail && <EmailSignIn />}
+    </>
+  );
+}
+
+function EmailSignIn() {
+  const { signIn } = useCloud();
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState('');
   const [busy, setBusy] = useState(false);
@@ -42,11 +67,9 @@ function SignIn() {
       <label className="field">
         <span className="label">Email</span>
         <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
-        <span className="field-help">
-          No password. Projects in this browser move into your account; untouched sample projects are left out.
-        </span>
+        <span className="field-help">No password: you get a link that signs you in.</span>
       </label>
-      {(problem || error) && <p className="error">{problem || error}</p>}
+      {problem && <p className="error">{problem}</p>}
       <button className="pill solid" disabled={busy || !email.trim()}>
         {busy ? 'Sending…' : 'Email me a sign-in link'}
       </button>
@@ -78,17 +101,20 @@ function PrivateRepos() {
         Remove the saved token
       </button>
     );
-  if (!gh.token)
-    return (
-      <span className="faint">
-        Public repos only. Reconnect with a token on the <a href="#/github" className="u">GitHub page</a> to include
-        private ones.
-      </span>
-    );
   return (
-    <button className="link-btn" disabled={busy} onClick={() => run(gh.token, 'Token saved for the daily check')}>
-      Save my GitHub token to my account
-    </button>
+    <>
+      {gh.token && (
+        <button className="link-btn" disabled={busy} onClick={() => run(gh.token, 'Token saved for the daily check')}>
+          Save my GitHub access for the daily check
+        </button>
+      )}
+      {!gh.seesPrivate && (
+        <span className="faint">
+          Public repos only. Reconnect with a token on the <a href="#/github" className="u">GitHub page</a> to include
+          private ones.
+        </span>
+      )}
+    </>
   );
 }
 
@@ -115,7 +141,7 @@ export default function AccountPage() {
         <>
           <div className="gh-status">
             <span>
-              Signed in as <span className="hl">{user.email}</span>
+              Signed in as <span className="hl">{user.email || `@${user.user_metadata?.user_name}`}</span>
               <span className="faint">
                 {' '}
                 · {cloud.syncing ? 'saving…' : cloud.syncedAt ? `saved ${relTime(cloud.syncedAt)}` : 'not saved yet'}
@@ -159,7 +185,7 @@ export default function AccountPage() {
                     </span>
                     <PrivateRepos />
                     <span className="faint">
-                      A saved token can only be read by the daily check, not by the app. Use a read-only one.
+                      A saved token can only be read by the daily check, not by the app.
                     </span>
                   </>
                 ) : (

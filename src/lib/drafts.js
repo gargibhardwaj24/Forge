@@ -1,5 +1,5 @@
 /*
- * Drafts "Working on" and "Next action" from what is already known, so you confirm instead of typing.
+ * Fills "Working on" from commits and suggests a "Next action" when no AI reading has done better.
  * Plain rules, no AI service: commits say what you did, milestones and issues say what is left.
  */
 
@@ -28,6 +28,8 @@ const focusSetAt = (p) => p.timeline.find((e) => e.type === 'focus')?.at || '';
 export function focusDraft(p) {
   const text = p.github?.focusDraft;
   if (!text || text === p.currentFocus || text === p.dismissedDrafts?.focus) return null;
+  // The AI has read this very commit, so its wording is better than ours.
+  if (p.reading && p.currentFocus && p.reading.pushedAt === p.github.pushedAt) return null;
   if (p.currentFocus && focusSetAt(p) >= (p.github.latestCommit?.date || '')) return null;
   return { text, why: p.github.branch ? `from your commits on ${p.github.branch}` : 'from your commits' };
 }

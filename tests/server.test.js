@@ -19,7 +19,7 @@ beforeAll(async () => {
   db = makeDb(fake.url, SECRET);
 }, 30000);
 afterAll(() => fake.close());
-beforeEach(() => fake.pg.exec('truncate forge_projects, forge_settings, forge_github_tokens'));
+beforeEach(() => fake.pg.exec('truncate forge_ai_usage, forge_projects, forge_settings, forge_github_tokens'));
 
 describe('database rules', () => {
   it('keeps accounts apart', async () => {
@@ -122,4 +122,98 @@ it('the deployed bundle checks its secret and runs', async () => {
   expect((await call('wrong')).status).toBe(403);
   expect(await (await call('s')).json()).toEqual({ results: [] });
   vi.unstubAllGlobals();
+});
+
+const ANSWER = {
+  summary: 'Crawling works; login is half done.', reasons: ['src/crawl.js exists'], stage: 'building', stage_reason: 'Core code exists',
+  progress: 55, confidence: 'medium', description: 'A crawler', focus: 'login with refresh tokens', next_action: 'Add the refresh route',
+  milestones: [{ id: 'nope', title: 'Crawler', done: true }],
+};
+
+describe('AI reading', () => {
+  const groq = (answer = ANSWER, stop = 'stop', status = 200, headers = {}) => {
+    const calls = [];
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (!String(url).startsWith('https://api.groq.com')) return real(url, init);
+      calls.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ choices: [{ finish_reason: stop, message: { content: JSON.stringify(answer) } }] }), { status, headers });
+    });
+    return calls;
+  };
+  const load = async (env) => {
+    let handler;
+    vi.stubGlobal('Deno', { env: { get: (k) => env[k] }, serve: (h) => (handler = h) });
+    vi.resetModules();
+    await import('../supabase/functions/forge-read/index.ts');
+    return (user, body = { project: project(), evidence: 'repo text' }) =>
+      handler(new Request('https://f', { method: 'POST', headers: user ? { Authorization: `Bearer ${tokenFor(user.id, user.email)}` } : {}, body: JSON.stringify(body) }));
+  };
+  const env = () => ({ SUPABASE_URL: fake.url, SUPABASE_SECRET_KEYS: JSON.stringify({ default: SECRET }), GROQ_API_KEY: 'test' });
+  beforeEach(() => () => vi.unstubAllGlobals());
+
+  it('only works signed in and with a key', async () => {
+    const calls = groq();
+    expect((await (await load(env()))(null)).status).toBe(401);
+    expect((await (await load({ ...env(), GROQ_API_KEY: '' }))(A)).status).toBe(503);
+    expect(calls).toHaveLength(0);
+  });
+  it('sends a structured request and cleans the answer', async () => {
+    const calls = groq();
+    const { reading } = await (await (await load(env()))(A)).json();
+    expect(reading).toMatchObject({ stage: 'building', progress: 55, nextAction: 'Add the refresh route', milestones: [{ id: null, title: 'Crawler', done: true }] });
+    expect(calls[0].body).toMatchObject({ model: 'openai/gpt-oss-120b', response_format: { type: 'json_schema', json_schema: { strict: true } } });
+    expect(calls[0].headers.get('authorization')).toBe('Bearer test');
+    expect(calls[0].body.messages[1].content).toContain('repo text');
+  });
+  it('rejects an unfinished answer', async () => {
+    groq(ANSWER, 'length');
+    expect((await (await load(env()))(A)).status).toBe(502);
+  });
+  it('passes on how long to wait when Groq is busy', async () => {
+    groq({}, 'stop', 429, { 'retry-after': '31.5' });
+    const res = await (await load(env()))(A);
+    expect([res.status, (await res.json()).retryAfter]).toEqual([429, 32]);
+  });
+  it('stops at the daily limit, per account', async () => {
+    for (let i = 0; i < 3; i++) expect(await db.claimRead(A.id, 3)).toBe(true);
+    expect(await db.claimRead(A.id, 3)).toBe(false);
+    expect(await db.claimRead(B.id, 3)).toBe(true);
+    expect((await client(A).rpc('forge_claim_read', { uid: A.id, cap: 999 })).error).toBeTruthy();
+    expect((await client(A).from('forge_ai_usage').select('reads')).error).toBeTruthy();
+  });
+  it('the daily job reads pushed repos once, spaced out', async () => {
+    await client(A).from('forge_settings').upsert({ user_id: A.id, github_username: 'me', email_enabled: false }).throwOnError();
+    const p = project({ github: { repo: 'me/spyder' } });
+    for (const id of ['p1', 'p2', 'p3'])
+      await client(A).from('forge_projects').insert({ user_id: A.id, id, data: { ...p, id } }).throwOnError();
+    const waits = [];
+    const at = ago(1);
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', (url, init) => {
+      const u = String(url);
+      if (!u.startsWith('https://api.github.com')) return real(url, init);
+      const body = u.includes('/users/me/repos')
+        ? [{ full_name: 'me/spyder', name: 'spyder', html_url: 'https://github.com/me/spyder', pushed_at: at, default_branch: 'main' }]
+        : u.includes('/commits?') ? [{ sha: 'abc', html_url: '', commit: { message: 'Add login', author: { date: at } } }]
+        : u.includes('/commits/') ? { sha: 'abc', commit: { message: 'Add login' }, files: [{ filename: '.env', status: 'added', additions: 1, deletions: 0, patch: '+KEY=hunter2' }] }
+        : null;
+      return Promise.resolve(new Response(JSON.stringify(body), { status: body ? 200 : 404 }));
+    });
+    const seen = [];
+    const read = async (x) => {
+      seen.push(x);
+      return { ...ANSWER, stageReason: '', nextAction: 'Add the refresh route' };
+    };
+    const go = () => runDaily({ db, appUrl: 'https://x.app', sendEmail: async () => {}, read, wait: async (ms) => waits.push(ms) });
+    expect((await go())[0].read).toBe('2 of 3');
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThan(60000);
+    expect(seen[0].evidence).toContain('Add login');
+    expect(seen[0].evidence).not.toContain('hunter2');
+    const { data } = (await db.projects(A.id))[0];
+    expect(data).toMatchObject({ progress: 55, currentFocus: 'login with refresh tokens', nextAction: 'Add the refresh route' });
+    expect((await go())[0].read).toBe('1 of 1');
+    expect((await go())[0].read).toBe('0 of 0');
+  });
 });

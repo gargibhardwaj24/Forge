@@ -15,6 +15,6 @@ select cron.schedule('forge-daily', '30 3 * * *', $$
       'x-forge-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'forge_cron_secret')
     ),
     body := '{}'::jsonb,
-    timeout_milliseconds := 60000
+    timeout_milliseconds := 150000
   );
 $$);

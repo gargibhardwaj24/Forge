@@ -61,7 +61,8 @@ export function merge3(base, local, remote) {
     else if (base && same(rv, bv)) out[k] = lv;
     else if (k === 'timeline') out[k] = mergeTimeline(bv, lv, rv);
     else if (k === 'milestones' || k === 'links') out[k] = mergeById(bv, lv, rv);
-    else if (k === 'lastWorkedAt' || k === 'reviewedAt') out[k] = later(lv, rv);
+    else if (k === 'lastWorkedAt' || k === 'reviewedAt' || k === 'nextSetAt') out[k] = later(lv, rv);
+    else if (k === 'reading' && lv && rv) out[k] = lv.at >= rv.at ? lv : rv;
     else if (k === 'github' && lv?.repo && lv.repo === rv?.repo) {
       const [fresh, old] = (lv.syncedAt || '') >= (rv.syncedAt || '') ? [lv, rv] : [rv, lv];
       out[k] = { ...fresh, dismissed: fresh.dismissed || old.dismissed || null };

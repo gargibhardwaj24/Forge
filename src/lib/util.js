@@ -14,11 +14,13 @@ export const latest = (...isos) => isos.filter(Boolean).sort().at(-1);
 
 export const cls = (...a) => a.filter(Boolean).join(' ');
 
-/** Milestones drive progress; the slider only counts without milestones or when set by hand. */
+/** Set by hand wins, then what the AI read from the repo, then milestones, then the slider. */
 export function withProgress(p) {
   if (p.status === 'shipped') return p.progress === 100 ? p : { ...p, progress: 100 };
-  if (!p.milestones.length || p.manualProgress) return p;
-  const progress = Math.round((p.milestones.filter((m) => m.done).length / p.milestones.length) * 100);
+  if (p.manualProgress || (!p.reading && !p.milestones.length)) return p;
+  const progress = p.reading
+    ? p.reading.progress
+    : Math.round((p.milestones.filter((m) => m.done).length / p.milestones.length) * 100);
   return progress === p.progress ? p : { ...p, progress };
 }
 

@@ -10,8 +10,29 @@ const configured = Boolean(URL_ && KEY);
 const POLL_MS = 5 * 60 * 1000;
 const Ctx = createContext(null);
 
-// A failed email link comes back as #error=…; read it before the router or Supabase clears it.
-const linkError = new URLSearchParams(window.location.hash.slice(1)).get('error_description');
+const STARTED = 'forge:signing-in';
+
+// Read what a sign-in came back with before the router or Supabase clears it. Failures can be in either place.
+const back = new URLSearchParams(window.location.hash.slice(1));
+const linkError =
+  back.get('error_description') || new URLSearchParams(window.location.search).get('error_description');
+// Only trust a GitHub token if this browser started the sign-in, so a crafted link can't plant one.
+let githubToken = '';
+try {
+  if (sessionStorage.getItem(STARTED)) githubToken = back.get('provider_token') || '';
+  sessionStorage.removeItem(STARTED);
+} catch {
+  /* storage blocked */
+}
+if (linkError && window.location.search) window.history.replaceState(null, '', window.location.pathname);
+
+/** The token from a GitHub sign-in that just finished. Handed out once, so disconnecting later sticks. */
+// eslint-disable-next-line react-refresh/only-export-components
+export const takeGitHubToken = () => {
+  const t = githubToken;
+  githubToken = '';
+  return t;
+};
 
 let clientPromise;
 const getClient = () =>
@@ -199,6 +220,29 @@ export function CloudProvider({ children }) {
     if (e) throw e;
   }, []);
 
+  const signInWithGitHub = useCallback(async () => {
+    // Supabase shows a bare error page if GitHub sign-in is off, so check before leaving Forge.
+    let on;
+    try {
+      const res = await fetch(`${URL_}/auth/v1/settings`, { headers: { apikey: KEY } });
+      on = (await res.json()).external?.github;
+    } catch {
+      throw new Error('Couldn’t reach the sign-in server. Check your connection.');
+    }
+    if (!on) throw new Error('GitHub sign-in isn’t switched on yet (see SETUP.md).');
+    const sb = await getClient();
+    try {
+      sessionStorage.setItem(STARTED, '1');
+    } catch {
+      /* storage blocked: you can still connect GitHub by hand */
+    }
+    const { error: e } = await sb.auth.signInWithOAuth({
+      provider: 'github',
+      options: { redirectTo: window.location.origin + window.location.pathname },
+    });
+    if (e) throw e;
+  }, []);
+
   const saveServerToken = useCallback(
     async (token) => {
       const sb = await getClient();
@@ -208,6 +252,18 @@ export function CloudProvider({ children }) {
     },
     [loadSettings],
   );
+
+  /** Asks the server to have the AI judge one repo. */
+  const readRepo = useCallback(async (body) => {
+    const sb = await getClient();
+    const { data, error: e } = await sb.functions.invoke('forge-read', { body });
+    if (!e) return data.reading;
+    if (e.context?.status === 404) throw new Error('The repo reader isn’t set up yet (see SETUP.md).');
+    const detail = await e.context?.json?.().catch(() => null);
+    throw Object.assign(new Error(detail?.error || 'Couldn’t reach the repo reader. It may not be set up yet (see SETUP.md).'), {
+      retryAfter: detail?.retryAfter,
+    });
+  }, []);
 
   const signOut = useCallback(async () => {
     if (!(await sync())) {
@@ -225,9 +281,9 @@ export function CloudProvider({ children }) {
   const value = useMemo(
     () => ({
       configured, ready, user, settings, syncing, syncedAt, error, signOuts,
-      sync, signIn, signOut, saveSettings, saveServerToken,
+      sync, signIn, signInWithGitHub, signOut, saveSettings, saveServerToken, readRepo,
     }),
-    [ready, user, settings, syncing, syncedAt, error, signOuts, sync, signIn, signOut, saveSettings, saveServerToken],
+    [ready, user, settings, syncing, syncedAt, error, signOuts, sync, signIn, signInWithGitHub, signOut, saveSettings, saveServerToken, readRepo],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

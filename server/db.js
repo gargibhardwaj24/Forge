@@ -1,3 +1,14 @@
+/** Works with both key formats Supabase provides to functions. */
+export function serviceKey(env) {
+  try {
+    const key = JSON.parse(env('SUPABASE_SECRET_KEYS')).default;
+    if (key) return key;
+  } catch {
+    /* project still on the older key format */
+  }
+  return env('SUPABASE_SERVICE_ROLE_KEY');
+}
+
 /** Minimal Supabase REST client for the daily job (service access, server only). */
 export function makeDb(url, key, fetchImpl = fetch) {
   const headers = {
@@ -39,6 +50,13 @@ export function makeDb(url, key, fetchImpl = fetch) {
         )
       ).length > 0,
     token: async (uid) => (await call(`/rest/v1/forge_github_tokens?select=token&user_id=eq.${uid}`))[0]?.token || '',
+    claimRead: (uid, cap) => call('/rest/v1/rpc/forge_claim_read', { method: 'POST', body: JSON.stringify({ uid, cap }) }),
+    /** The user a login token belongs to, or null. */
+    userFor: async (jwt) => {
+      if (!jwt) return null;
+      const res = await fetchImpl(`${url}/auth/v1/user`, { headers: { apikey: key, Authorization: `Bearer ${jwt}` } });
+      return res.ok ? (await res.json()).id || null : null;
+    },
     email: async (uid) => (await call(`/auth/v1/admin/users/${uid}`)).email,
   };
 }

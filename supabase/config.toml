@@ -3,3 +3,7 @@ project_id = "forge"
 # Called by the scheduler, which proves itself with FORGE_CRON_SECRET instead of a user login.
 [functions.forge-daily]
 verify_jwt = false
+
+# Called by the app. It checks the user's login itself, which also works with the new API keys.
+[functions.forge-read]
+verify_jwt = false

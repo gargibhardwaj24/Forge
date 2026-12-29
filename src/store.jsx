@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import { STATUS } from './lib/constants';
 import { seed } from './lib/seed';
 import { applyGitHub } from './lib/github';
+import { applyReading } from './lib/reading';
 import { applyChanges } from './lib/cloudsync';
 import { DAY, daysSince, nowISO, uid, withProgress } from './lib/util';
 
@@ -57,7 +58,7 @@ function reducer(state, a) {
     case 'add':
       return { ...state, projects: [a.project, ...state.projects] };
     case 'update':
-      return mod(state, a.id, (p) => ({ ...p, ...a.patch }));
+      return mod(state, a.id, (p) => ({ ...p, ...a.patch, ...('nextAction' in a.patch ? { nextSetAt: t } : {}) }));
     case 'status':
       return mod(state, a.id, (p) => {
         if (p.status === a.status)
@@ -75,8 +76,7 @@ function reducer(state, a) {
       return mod(state, a.id, (p) => {
         if (a.text === p.currentFocus) return p;
         if (!a.text) return { ...p, currentFocus: '' };
-        // Confirming a draft from commits isn't new work.
-        return withEv(p, ev('focus', a.text), { currentFocus: a.text, ...(a.draft ? {} : { lastWorkedAt: t }) });
+        return withEv(p, ev('focus', a.text), { currentFocus: a.text, lastWorkedAt: t });
       });
     case 'nextDone':
       return mod(state, a.id, (p) =>
@@ -110,7 +110,15 @@ function reducer(state, a) {
         return done ? withEv(p, ev('milestone', m.title), { milestones, lastWorkedAt: t }) : { ...p, milestones };
       });
     case 'milestone/remove':
-      return mod(state, a.id, (p) => ({ ...p, milestones: p.milestones.filter((x) => x.id !== a.mid) }));
+      return mod(state, a.id, (p) => {
+        const m = p.milestones.find((x) => x.id === a.mid);
+        if (!m) return p;
+        // Remembered, so the AI doesn't bring it back.
+        const removedMilestones = [...(p.removedMilestones || []), m.title].slice(-30);
+        return { ...p, removedMilestones, milestones: p.milestones.filter((x) => x.id !== a.mid) };
+      });
+    case 'reading':
+      return mod(state, a.id, (p) => applyReading(p, a.reading, t));
     case 'github/sync': {
       const byId = new Map(a.updates.map((u) => [u.id, u]));
       return {
@@ -121,7 +129,7 @@ function reducer(state, a) {
     case 'draft/dismiss':
       return mod(state, a.id, (p) => ({ ...p, dismissedDrafts: { ...p.dismissedDrafts, [a.field]: a.text } }));
     case 'github/link':
-      return mod(state, a.id, (p) => ({ ...p, github: { repo: a.repo || null } }));
+      return mod(state, a.id, (p) => ({ ...p, reading: null, github: { repo: a.repo || null } }));
     case 'github/dismiss':
       return mod(state, a.id, (p) =>
         p.github ? { ...p, github: { ...p.github, dismissed: p.github.suggestion?.key || null, suggestion: null } } : p,
@@ -167,7 +175,7 @@ export function StoreProvider({ children }) {
       update: (id, patch) => dispatch({ type: 'update', id, patch }),
       setStatus: (id, status, note) => dispatch({ type: 'status', id, status, note }),
       log: (id, text) => dispatch({ type: 'log', id, text }),
-      setFocus: (id, text, draft = false) => dispatch({ type: 'focus', id, text, draft }),
+      setFocus: (id, text) => dispatch({ type: 'focus', id, text }),
       dismissDraft: (id, field, text) => dispatch({ type: 'draft/dismiss', id, field, text }),
       nextDone: (id) => dispatch({ type: 'nextDone', id }),
       setProgress: (id, value) => dispatch({ type: 'progress', id, value }),
@@ -176,6 +184,7 @@ export function StoreProvider({ children }) {
       removeMilestone: (id, mid) => dispatch({ type: 'milestone/remove', id, mid }),
       snooze: (id) => dispatch({ type: 'snooze', id }),
       githubSync: (updates) => dispatch({ type: 'github/sync', updates }),
+      applyReading: (id, reading) => dispatch({ type: 'reading', id, reading }),
       linkRepo: (id, repo) => dispatch({ type: 'github/link', id, repo }),
       dismissSuggestion: (id) => dispatch({ type: 'github/dismiss', id }),
       importRepo: (repo) => {

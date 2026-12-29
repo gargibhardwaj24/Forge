@@ -1,4 +1,4 @@
-import { focusFrom } from './drafts';
+import { focusDraft, focusFrom } from './drafts';
 import { DAY, daysSince, uid } from './util';
 
 /*
@@ -21,7 +21,7 @@ export class GitHubError extends Error {
   }
 }
 
-async function gh(path, token) {
+export async function gh(path, token) {
   let res;
   try {
     res = await fetch(API + path, {
@@ -75,6 +75,15 @@ const slim = (r) => ({
 
 export const whoami = (token) => gh('/user', token);
 
+/**
+ * Whether signing in with GitHub as `login` should also set up the connection. It never replaces a different
+ * username or a token the person added themselves (theirs may reach private repos; the sign-in one can't).
+ */
+export function adoptsSignIn(login, cfg, savedName) {
+  const same = (name) => !name || name.toLowerCase() === login.toLowerCase();
+  return same(cfg.username) && same(savedName) && (!cfg.token || cfg.via === 'signin');
+}
+
 export async function listRepos({ username, token }) {
   const path = token
     ? '/user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator'
@@ -108,7 +117,7 @@ async function getLatestRelease(full, token) {
 }
 
 /** Extras never fail a sync: a token may lack permission for them. */
-const optional = (promise, fallback) =>
+export const optional = (promise, fallback) =>
   promise.catch((e) => {
     if (e.status === 401 || rate?.remaining === 0) throw e;
     return fallback;
@@ -271,7 +280,7 @@ export function applyGitHub(p, u, now, tz) {
   const latestCommit = commits.length ? [...commits].sort((a, b) => desc(a.date, b.date))[0] : g0.latestCommit || null;
   const hasLink = p.links.some((l) => parseRepo(l.url)?.toLowerCase() === repo.fullName.toLowerCase());
 
-  return {
+  const out = {
     ...p,
     ...patch,
     timeline,
@@ -294,6 +303,9 @@ export function applyGitHub(p, u, now, tz) {
       missing: false,
     },
   };
+  // Commits newer than what you wrote say what you're on now. The AI reading refines this when it's set up.
+  const draft = focusDraft(out);
+  return draft ? { ...out, currentFocus: draft.text } : out;
 }
 
 /** Commits per local day, from the timeline (for the activity strip). */
