@@ -66,11 +66,15 @@ turn on Zero Data Retention under Data Controls in its settings.
 
 ## 3. Put Forge online
 
-Friends and your phone need a public address. On Vercel, Netlify or similar: build command
-`npm run build`, output folder `dist`, plus the two values from `.env.local` as environment variables.
+Friends and your phone need a public address. On Cloudflare (free), push this repo to GitHub, then:
 
-Then in Supabase, under **Authentication > URL Configuration**, set the Site URL to that address and add
-`http://localhost:5173` and `http://localhost:5181` to the redirect URLs.
+1. **Workers & Pages > Create application**, and pick the repo. Project name `forge` (it must match
+   `wrangler.jsonc`), build command `npm run build`, deploy command `npx wrangler deploy`, preview builds off.
+2. Add the two values from `.env.local` as **build** variables. They are baked in when the app is built, so
+   after changing one, build again.
+3. In Supabase, under **Authentication > URL Configuration**, set the Site URL to the new address and add it to the
+   redirect URLs with a `/` at the end. Keep `http://localhost:5181/` there too.
+4. In your GitHub OAuth app, change the Homepage URL to the new address.
 
 ## 4. Daily check and weekly email
 

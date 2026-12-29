@@ -27,3 +27,6 @@ dist-ssr
 .env
 supabase/.env
 supabase/.temp
+
+# Cloudflare
+.wrangler
