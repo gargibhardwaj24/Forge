@@ -5,14 +5,43 @@ import { daysSince, withProgress } from './util';
 export const STAGES = ['planned', 'building', 'shipped'];
 const RANK = { idea: 0, planned: 1, building: 2, paused: 2, shipped: 3 };
 const HOUR = 3600000;
+const SETTLE = HOUR / 2; // wait for a work session to end, so it is read once and not after every push
+const READ_EVERY = 12 * HOUR; // per repo
+// Housekeeping that can't change a project's stage or progress.
+const NOISE = /^(merge (branch|pull|remote)|(chore|ci|style|docs|build)(\([^)]*\))?!?:|bump \S+ from|update (readme|dependencies)\b)/i;
 const automatic = (e) => /^(gh|ai):/.test(e.id);
 
-/** A repo is read once, then again when it has new pushes, at most hourly. */
-export function readingDue(p) {
+/** Whether anything since the last reading could change what it concluded. */
+function hasNewWork(p) {
+  const { sha } = p.reading;
+  if (p.github.latestCommit?.sha === sha) return false; // a tag, a deleted branch, or already read
+  const fresh = [];
+  for (const e of p.timeline) {
+    if (e.type !== 'commits') continue;
+    const i = e.meta.commits.findIndex((c) => c.sha === sha);
+    fresh.push(...(i < 0 ? e.meta.commits : e.meta.commits.slice(0, i)));
+    if (i >= 0 || e.meta.shas.includes(sha)) break;
+  }
+  return !fresh.length || fresh.some((c) => !NOISE.test(c.message));
+}
+
+/** When a repo should next be read by itself, in ms. Infinity when there is nothing new to learn. */
+export function readingDueAt(p) {
   const g = p.github;
-  if (!g?.repo || g.missing || !g.pushedAt || p.status === 'archived') return false;
-  if (!p.reading) return true;
-  return p.reading.pushedAt !== g.pushedAt && Date.now() - new Date(p.reading.at).getTime() > HOUR;
+  if (!g?.repo || g.missing || !g.pushedAt || p.status === 'archived') return Infinity;
+  if (!p.reading) return 0;
+  if (p.reading.pushedAt === g.pushedAt || !hasNewWork(p)) return Infinity;
+  return Math.max(new Date(g.pushedAt).getTime() + SETTLE, new Date(p.reading.at).getTime() + READ_EVERY);
+}
+
+export const readingDue = (p) => readingDueAt(p) <= Date.now();
+
+/** The project to read next: the most recently pushed of those due, otherwise the one due soonest. */
+export function nextReading(projects, now = Date.now()) {
+  const all = projects.map((p) => ({ p, at: readingDueAt(p) })).filter((x) => x.at < Infinity);
+  const due = all.filter((x) => x.at <= now);
+  if (due.length) return due.reduce((a, b) => (b.p.github.pushedAt > a.p.github.pushedAt ? b : a));
+  return all.length ? all.reduce((a, b) => (b.at < a.at ? b : a)) : null;
 }
 
 /** What the reader needs to know about the project besides the repo. */

@@ -56,8 +56,12 @@ has new pushes, at most once an hour per project.
 5. Everyone who signs in shares your Groq allowance. Once you and your friends have signed in, turn off new
    sign-ups in Supabase under **Authentication**.
 
-Limits: Forge is sized for 8,000 tokens a minute, so it reads about one repo a minute, and stops at 25 readings a
-day per person. Groq also has its own daily limit for everyone together; yours is at https://console.groq.com/settings/limits.
+Limits: a repo is read once when you add it. After that it is read only when there is new work (not just dependency
+bumps or merges), half an hour after your last push, and at most every 12 hours. Each person gets 15 automatic
+readings a day and 25 in total, about one a minute. When the main model's day is used up, a smaller one takes over.
+
+Groq's own limits are shared by everyone who signs in: https://console.groq.com/settings/limits. They count per
+organization, so more keys from the same account don't add anything.
 
 What is sent to Groq: the excerpts above, including code from private repos you link. `.env`, key and credential
 files are left out, and anything that looks like a key or password is removed, but that filter can't catch

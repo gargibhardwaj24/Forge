@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useCloud } from '../cloud';
 import { useGitHub } from '../github';
 import { useToast } from '../store';
-import { relTime } from '../lib/util';
+import { setTheme, useTheme } from '../lib/theme';
+import { cls, relTime } from '../lib/util';
 
 function PrivateRepos() {
   const { settings, saveServerToken } = useCloud();
@@ -45,6 +46,30 @@ function PrivateRepos() {
   );
 }
 
+function Appearance() {
+  const theme = useTheme();
+  return (
+    <dl className="settings">
+      <dt>Theme</dt>
+      <dd>
+        <div className="themes" role="group" aria-label="Theme">
+          {['dark', 'light'].map((t) => (
+            <button key={t} className={cls('theme-pick', t)} aria-pressed={theme === t} onClick={() => setTheme(t)}>
+              <span>
+                <i />
+                <i />
+                <i />
+              </span>
+              {t === 'dark' ? 'Dark' : 'Light'}
+            </button>
+          ))}
+        </div>
+        <span className="faint">Saved in this browser.</span>
+      </dd>
+    </dl>
+  );
+}
+
 export default function AccountPage() {
   const cloud = useCloud();
   const gh = useGitHub();
@@ -53,7 +78,9 @@ export default function AccountPage() {
   return (
     <div className="page">
       <header className="list-head">
-        <h1>Account & reminders</h1>
+        <h1>
+          Account <em>& reminders</em>
+        </h1>
         <p className="lede">Your projects on every device, and a nudge when one goes quiet.</p>
       </header>
 
@@ -123,6 +150,7 @@ export default function AccountPage() {
           )}
         </>
       )}
+      <Appearance />
     </div>
   );
 }

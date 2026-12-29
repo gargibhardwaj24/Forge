@@ -4,7 +4,7 @@ import { merge3, same } from '../src/lib/merge';
 import { applyReading, readerContext, readingDue } from '../src/lib/reading';
 import { DAY, withProgress } from '../src/lib/util';
 import { buildDigest } from './digest';
-import { READS_PER_DAY, READ_GAP } from './read';
+import { AUTO_READS_PER_DAY, READ_GAP } from './read';
 
 // Hosted functions have a time limit; whatever doesn't fit is read tomorrow, or when the app is opened.
 const READS_PER_RUN = 2;
@@ -68,7 +68,7 @@ async function readRepos({ db, read, budget, wait = sleep }, user, rows, token) 
       const p = row.data;
       const evidence = await gatherEvidence(p, token);
       if (!evidence) continue;
-      if (!(await db.claimRead(user.user_id, READS_PER_DAY))) break;
+      if (!(await db.claimRead(user.user_id, AUTO_READS_PER_DAY))) break;
       if (budget.lastRead) await wait(Math.max(0, budget.lastRead + READ_GAP - Date.now()));
       budget.reads -= 1;
       budget.lastRead = Date.now();

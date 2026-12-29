@@ -13,14 +13,6 @@ export function StatusTag({ status }) {
   );
 }
 
-export function Progress({ value, thin }) {
-  return (
-    <div className={cls('progress', thin && 'thin')} aria-label={`${value}% done`}>
-      <div style={{ width: `${value}%` }} />
-    </div>
-  );
-}
-
 export function AutoTextarea({ value, onChange, className, minRows = 1, ...rest }) {
   const ref = useRef(null);
   useLayoutEffect(() => {

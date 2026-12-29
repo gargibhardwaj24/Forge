@@ -13,6 +13,14 @@
     <meta property="og:description" content="Forge watches your GitHub, spots the projects that have gone quiet, and shows you where you left off." />
     <meta property="og:type" content="website" />
     <title>Forge</title>
+    <script>
+      try {
+        if (localStorage.getItem('forge:theme') === 'light') {
+          document.documentElement.dataset.theme = 'light';
+          document.querySelector('meta[name="theme-color"]').content = '#f4eff4';
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

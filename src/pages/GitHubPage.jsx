@@ -1,6 +1,9 @@
 import { Github, Lock, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
+import { Ingot } from '../components/Metal';
+import Readout from '../components/Readout';
 import { StatusTag } from '../components/ui';
+import { heatAt } from '../lib/heat';
 import { ACTIVE_REPO_DAYS, repoOf } from '../lib/github';
 import { navigate } from '../lib/router';
 import { useGitHub } from '../github';
@@ -43,8 +46,9 @@ function Connect() {
             <a href={TOKEN_URL} target="_blank" rel="noreferrer">
               fine-grained token
             </a>{' '}
-            with <b>All repositories</b> and only <b>Contents: Read-only</b> + <b>Metadata: Read-only</b>. Add <b>Issues: Read-only</b> to get next steps from private issues. It stays in
-            this browser and is only ever sent to api.github.com. It is never included in backups.
+            with <b>All repositories</b> and only <b>Contents: Read-only</b> + <b>Metadata: Read-only</b>. Add{' '}
+            <b>Issues: Read-only</b> to get next steps from private issues. It stays in this browser and is only ever
+            sent to api.github.com. It is never included in backups.
           </span>
         </label>
       ) : (
@@ -67,6 +71,7 @@ function Connect() {
 function RepoRow({ repo, onTrack, linkedTo }) {
   return (
     <li className="repo">
+      <Ingot heat={heatAt(daysSince(repo.pushedAt))} size={58} />
       <div className="repo-main">
         <a href={repo.url} target="_blank" rel="noreferrer" className="repo-name">
           {repo.name}
@@ -76,7 +81,7 @@ function RepoRow({ repo, onTrack, linkedTo }) {
       </div>
       <span className="repo-meta faint small">
         {repo.language && <span>{repo.language}</span>}
-        <span className="mono">pushed {relTime(repo.pushedAt)}</span>
+        <span>pushed {relTime(repo.pushedAt)}</span>
       </span>
       {linkedTo ? (
         <a href={`#/p/${linkedTo.id}`} className="repo-linked small">
@@ -110,35 +115,43 @@ export default function GitHubPage() {
 
   const track = (list) => {
     const made = gh.importRepos(list);
-    if (made.length === 1) toast(`Tracking ${made[0].name}`, { label: 'Open', run: () => navigate(`/p/${made[0].id}`) });
+    if (made.length === 1)
+      toast(`Tracking ${made[0].name}`, { label: 'Open', run: () => navigate(`/p/${made[0].id}`) });
     else toast(`Tracking ${made.length} repos`);
   };
 
   return (
     <div className="page">
       <header className="list-head">
-        <h1>GitHub</h1>
-        <p className="lede">Forge reads your commits so it knows what you’re really working on, and where each project stands.</p>
+        <h1>
+          You commit. <em>It keeps track.</em>
+        </h1>
+        <p className="lede">
+          Forge reads your commits so it knows what you’re really working on, and where each project stands.
+        </p>
       </header>
 
       {!gh.connected ? (
         <>
-          <ul className="gh-how">
-            <li>
-              <b>Last worked</b> comes from your latest commit, so reminders are about real inactivity.
-            </li>
-            <li>
-              <b>Commits show up in each project’s history</b>, grouped by day.
-            </li>
-            <li>
-              <b>Stages follow your activity.</b> Commits on an idea or paused project move it to Building. A GitHub
-              release suggests marking it Shipped.
-            </li>
-            <li>
-              <b>Repos you’re pushing to but not tracking</b> show up here, ready to add.
-            </li>
-          </ul>
-          <Connect />
+          <Readout />
+          <div className="gh-split">
+            <ul className="gh-how">
+              <li>
+                <b>Last worked</b> comes from your latest commit, so reminders are about real inactivity.
+              </li>
+              <li>
+                <b>Commits show up in each project’s history</b>, grouped by day.
+              </li>
+              <li>
+                <b>Stages follow your activity.</b> Commits on an idea or paused project move it to Building. A GitHub
+                release suggests marking it Shipped.
+              </li>
+              <li>
+                <b>Repos you’re pushing to but not tracking</b> show up here, ready to add.
+              </li>
+            </ul>
+            <Connect />
+          </div>
         </>
       ) : (
         <>

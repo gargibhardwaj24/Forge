@@ -175,6 +175,28 @@ describe('AI reading', () => {
     const res = await (await load(env()))(A);
     expect([res.status, (await res.json()).retryAfter]).toEqual([429, 32]);
   });
+  it('switches to the backup model when the first is used up for the day', async () => {
+    const calls = groq();
+    const ok = globalThis.fetch;
+    vi.stubGlobal('fetch', (url, init) =>
+      String(url).startsWith('https://api.groq.com') && JSON.parse(init.body).model.endsWith('120b')
+        ? Promise.resolve(new Response('{}', { status: 429, headers: { 'retry-after': '3000' } }))
+        : ok(url, init),
+    );
+    expect((await (await (await load(env()))(A)).json()).reading.progress).toBe(55);
+    expect(calls.map((c) => c.body.model)).toEqual(['openai/gpt-oss-20b']);
+  });
+  it('keeps some of the day for readings you ask for', async () => {
+    groq();
+    const ask = await load(env());
+    for (let i = 0; i < 15; i++) await db.claimRead(A.id, 25);
+    const res = await ask(A, { project: project(), evidence: 'repo text', auto: true });
+    const { retryAfter } = await res.json();
+    expect(res.status).toBe(429);
+    expect(retryAfter).toBeGreaterThan(0);
+    expect(retryAfter).toBeLessThanOrEqual(86400);
+    expect((await ask(A)).status).toBe(200);
+  });
   it('stops at the daily limit, per account', async () => {
     for (let i = 0; i < 3; i++) expect(await db.claimRead(A.id, 3)).toBe(true);
     expect(await db.claimRead(A.id, 3)).toBe(false);

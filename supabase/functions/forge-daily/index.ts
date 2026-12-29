@@ -452,13 +452,30 @@ function merge3(base, local, remote) {
 // src/lib/reading.js
 var RANK = { idea: 0, planned: 1, building: 2, paused: 2, shipped: 3 };
 var HOUR = 36e5;
+var SETTLE = HOUR / 2;
+var READ_EVERY = 12 * HOUR;
+var NOISE2 = /^(merge (branch|pull|remote)|(chore|ci|style|docs|build)(\([^)]*\))?!?:|bump \S+ from|update (readme|dependencies)\b)/i;
 var automatic = (e) => /^(gh|ai):/.test(e.id);
-function readingDue(p) {
-  const g = p.github;
-  if (!g?.repo || g.missing || !g.pushedAt || p.status === "archived") return false;
-  if (!p.reading) return true;
-  return p.reading.pushedAt !== g.pushedAt && Date.now() - new Date(p.reading.at).getTime() > HOUR;
+function hasNewWork(p) {
+  const { sha } = p.reading;
+  if (p.github.latestCommit?.sha === sha) return false;
+  const fresh = [];
+  for (const e of p.timeline) {
+    if (e.type !== "commits") continue;
+    const i = e.meta.commits.findIndex((c) => c.sha === sha);
+    fresh.push(...i < 0 ? e.meta.commits : e.meta.commits.slice(0, i));
+    if (i >= 0 || e.meta.shas.includes(sha)) break;
+  }
+  return !fresh.length || fresh.some((c) => !NOISE2.test(c.message));
 }
+function readingDueAt(p) {
+  const g = p.github;
+  if (!g?.repo || g.missing || !g.pushedAt || p.status === "archived") return Infinity;
+  if (!p.reading) return 0;
+  if (p.reading.pushedAt === g.pushedAt || !hasNewWork(p)) return Infinity;
+  return Math.max(new Date(g.pushedAt).getTime() + SETTLE, new Date(p.reading.at).getTime() + READ_EVERY);
+}
+var readingDue = (p) => readingDueAt(p) <= Date.now();
 var readerContext = (p) => ({
   name: p.name,
   description: (p.description || "").slice(0, 300),
@@ -610,7 +627,9 @@ ${notes.map((n) => `<p style="color:#8a7a85;font-size:13px">${esc(n)}</p>`).join
 
 // server/read.js
 var MODEL = "openai/gpt-oss-120b";
-var READS_PER_DAY = 25;
+var BACKUP_MODEL = "openai/gpt-oss-20b";
+var AUTO_READS_PER_DAY = 15;
+var SHORT_WAIT = 120;
 var READ_GAP = 65e3;
 var MAX_INPUT = 14e3;
 var MAX_ANSWER = 2600;
@@ -669,9 +688,9 @@ var ReadError = class extends Error {
     this.retryAfter = retryAfter;
   }
 };
-function requestFor({ project, evidence }) {
+function requestFor({ project, evidence }, model = MODEL) {
   return {
-    model: MODEL,
+    model,
     max_completion_tokens: MAX_ANSWER,
     reasoning_effort: "low",
     include_reasoning: false,
@@ -697,7 +716,7 @@ function explain(status, retryAfter) {
   if (status === 413) return new ReadError("This repo\u2019s evidence is too big for your Groq plan.");
   if (status === 429) {
     const wait = Math.ceil(Number(retryAfter)) || 60;
-    return wait <= 120 ? new ReadError("Groq\u2019s free plan reads about one repo a minute. Forge continues shortly.", wait) : new ReadError("Groq\u2019s free allowance for today is used up. Forge will try again later.", wait);
+    return wait <= SHORT_WAIT ? new ReadError("Groq\u2019s free plan reads about one repo a minute. Forge continues shortly.", wait) : new ReadError("Groq\u2019s free allowance for today is used up. Forge will try again later.", wait);
   }
   return new ReadError(`Groq couldn\u2019t read the repo (error ${status}).`);
 }
@@ -706,17 +725,16 @@ function makeReader(apiKey) {
     if (typeof evidence !== "string" || !evidence || evidence.length > MAX_INPUT || !Array.isArray(project?.milestones))
       throw new ReadError("Nothing readable was sent.");
     if (JSON.stringify(project).length > 5e3) throw new ReadError("The project\u2019s own details are too long to send.");
-    let res;
-    try {
-      res = await fetch(URL_, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(requestFor({ project, evidence })),
-        signal: AbortSignal.timeout(45e3)
-      });
-    } catch {
+    const ask = (model) => fetch(URL_, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(requestFor({ project, evidence }, model)),
+      signal: AbortSignal.timeout(45e3)
+    }).catch(() => {
       throw new ReadError("Couldn\u2019t reach Groq.");
-    }
+    });
+    let res = await ask(MODEL);
+    if (res.status === 429 && Number(res.headers.get("retry-after")) > SHORT_WAIT) res = await ask(BACKUP_MODEL);
     if (!res.ok) {
       console.error(`Groq ${res.status}: ${(await res.text()).slice(0, 300)}`);
       throw explain(res.status, res.headers.get("retry-after"));
@@ -783,7 +801,7 @@ async function readRepos({ db, read, budget, wait = sleep }, user, rows, token) 
       const p = row.data;
       const evidence = await gatherEvidence(p, token);
       if (!evidence) continue;
-      if (!await db.claimRead(user.user_id, READS_PER_DAY)) break;
+      if (!await db.claimRead(user.user_id, AUTO_READS_PER_DAY)) break;
       if (budget.lastRead) await wait(Math.max(0, budget.lastRead + READ_GAP - Date.now()));
       budget.reads -= 1;
       budget.lastRead = Date.now();

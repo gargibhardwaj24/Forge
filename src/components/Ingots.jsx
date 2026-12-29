@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { getTheme, onTheme } from '../lib/theme';
+import { Ingot } from './Metal';
 
 /*
  * A row of metal bars, glowing by how recently each project was worked on. Drawn with one WebGL2 shader; without
@@ -11,6 +13,7 @@ in vec2 p; void main() { gl_Position = vec4(p, 0., 1.); }`;
 const FRAG = `#version 300 es
 precision highp float;
 uniform vec2 res; uniform float time; uniform float heat[${N}]; uniform float lift[${N}];
+uniform float count; uniform float cols; uniform float turn; uniform float light;
 out vec4 frag;
 const float S = 1.25;
 const vec3 B = vec3(.40, .27, .92);
@@ -30,11 +33,19 @@ vec3 ramp(float h) {
   c = mix(c, vec3(1.9, .42, .09), smoothstep(.44, .76, h));
   return mix(c, vec3(3.4, 1.75, .72), smoothstep(.74, 1.05, h));
 }
-int idOf(float x) { return int(clamp(round(x / S), -2., 2.)) + 2; }
+float xOf(int i) { return (float(i) - (count - 1.) * .5) * S; }
+int idOf(float x) { return int(clamp(round(x / S + (count - 1.) * .5), 0., count - 1.)); }
+// A point as seen from bar i, which may be turned on the spot.
+vec3 local(vec3 p, int i) {
+  p.x -= xOf(i);
+  float c = cos(turn), s = sin(turn);
+  p.xz = vec2(c * p.x - s * p.z, s * p.x + c * p.z);
+  return p;
+}
 float bar(vec3 p, int i) {
-  p.x -= float(i - 2) * S;
+  p = local(p, i);
   p.y -= B.y + .01 + lift[i];
-  float t = 1. - .17 * (p.y / B.y);
+  float t = 1. - .17 * clamp(p.y / B.y, -1., 1.2);
   p.xz /= vec2(t, mix(1., t, .35));
   vec3 q = abs(p) - B + .07;
   return (length(max(q, 0.)) + min(max(q.x, max(q.y, q.z)), 0.) - .07) * .8;
@@ -47,8 +58,8 @@ vec3 normal(vec3 p, int i) {
 vec3 spill(vec3 p, vec3 n, int skip) {
   vec3 c = vec3(0.);
   for (int i = 0; i < ${N}; i++) {
-    if (i == skip) continue;
-    vec3 a = vec3(float(i - 2) * S, B.y + lift[i], clamp(p.z, -B.z, B.z));
+    if (i == skip || i >= int(count)) continue;
+    vec3 a = vec3(xOf(i), B.y + lift[i], clamp(p.z, -B.z, B.z));
     vec3 l = a - p; float d = dot(l, l);
     c += ramp(heat[i]) * heat[i] * max(dot(n, l / sqrt(d)), 0.) / (.25 + d * 2.2);
   }
@@ -58,8 +69,8 @@ void main() {
   vec2 uv = (gl_FragCoord.xy * 2. - res) / res; 
   vec3 ro = vec3(0., 3.7, 7.6), ta = vec3(0., .22, 0.);
   vec3 f = normalize(ta - ro), r = normalize(cross(f, vec3(0,1,0))), u = cross(r, f);
-  // Five equal columns across the canvas line up with the bars' front faces, so HTML labels sit under them.
-  float hx = 2.5 * S / dot(vec3(0., .1, B.z) - ro, f);
+  // Equal columns across the canvas line up with the bars' front faces, so HTML labels sit under them.
+  float hx = cols * .5 * S / dot(vec3(0., .1, B.z) - ro, f);
   vec3 rd = normalize(f + r * uv.x * hx + u * uv.y * hx * res.y / res.x);
   float t = 5.; int hit = -1; vec3 glow = vec3(0.);
   float floorT = -ro.y / rd.y;
@@ -67,54 +78,58 @@ void main() {
     vec3 p = ro + rd * t; int i = idOf(p.x);
     float d = bar(p, i);
     // A neighbour may be nearer than this cell's bar.
-    d = min(d, S * .5 - abs(p.x - float(i - 2) * S) + .12);
+    float cell = S * .5 - abs(p.x - xOf(i));
+    if (count > 1.5 && cell > -.001) d = min(d, cell + .12);
     glow += ramp(heat[i]) * heat[i] * exp(-max(bar(p, i), 0.) * 7.) * .0055;
     if (bar(p, i) < .002) { hit = i; break; }
     t += max(d, .012);
     if (t > floorT || t > 16.) break;
   }
-  vec3 col; float a = 1.;
+  vec3 col; float a = 1., shade = 0.;
   if (hit >= 0) {
     vec3 p = ro + rd * t, n = normal(p, hit);
-    vec3 q = p - vec3(float(hit - 2) * S, lift[hit], 0.) + float(hit) * 7.;
+    vec3 b = local(p, hit);
+    vec3 q = b - vec3(0., lift[hit], 0.) + float(hit) * 7.;
     // Slow, broad drift inside the metal; fine brushed grain and a little scale on the surface.
     float g = fbm(q * vec3(1.7, 1.7, 1.1) + vec3(0., -time * .06, time * .03));
     float grain = noise(q * vec3(70., 70., 5.)) * .6 + noise(q * vec3(24., 24., 3.)) * .4;
     float crust = smoothstep(.60, .74, fbm(q * vec3(13., 13., 6.) + 3.));
     float h = heat[hit];
     // Heat sits in the middle and leaves through the edges and ends first.
-    vec3 e = abs(vec3(q.x - float(hit) * 7., p.y - lift[hit] - B.y, p.z)) / B;
+    vec3 e = abs(vec3(q.x - float(hit) * 7., p.y - lift[hit] - B.y, b.z)) / B;
     float side = max(min(e.x, e.y), max(min(e.y, e.z), min(e.x, e.z)));
     float edge = smoothstep(.62, 1.02, side) * .30 + smoothstep(.2, 1., e.z) * .16;
-    float local = h * (1.06 + (g - .5) * .38 - edge * (1.35 - h * .6) + (grain - .5) * .07) - crust * .10 * h * (1.4 - h);
-    local *= 1. + .03 * sin(time * 1.3 + float(hit) * 2.);
+    float glowing = h * (1.06 + (g - .5) * .38 - edge * (1.35 - h * .6) + (grain - .5) * .07) - crust * .10 * h * (1.4 - h);
+    glowing *= 1. + .03 * sin(time * 1.3 + float(hit) * 2.);
     vec3 steel = vec3(.070, .064, .078) * (.55 + grain * .9) * (1. - crust * .45);
     vec3 key = normalize(vec3(-.35, .9, .45));
     float sp = pow(max(dot(reflect(rd, n), key), 0.), 14.);
     col = steel * (.35 + 1.5 * max(dot(n, key), 0.)) + sp * vec3(.26, .23, .28) * (1. - h) * (.35 + grain);
     col += spill(p, n, hit) * (.10 + steel * 2.);
     col += pow(1. - max(dot(n, -rd), 0.), 4.) * vec3(.13, .10, .14);
-    col += ramp(local) * (.78 + .22 * max(n.y, 0.));
+    col += ramp(glowing) * (.78 + .22 * max(n.y, 0.));
   } else {
     vec3 p = ro + rd * floorT;
     vec3 c = spill(p, vec3(0, 1, 0), -1) * .22;
     float g = fbm(vec3(p.xz * 6., 1.));
     // Streaky reflection on a worn floor.
-    for (int i = 0; i < ${N}; i++) {
-      float x = abs(p.x - float(i - 2) * S), z = max(p.z - B.z, 0.);
+    for (int i = 0; i < int(count); i++) {
+      float x = abs(p.x - xOf(i)), z = max(p.z - B.z, 0.);
       c += ramp(heat[i]) * heat[i] * smoothstep(.5, .1, x) * exp(-z * 3.2) * step(B.z, p.z) * .16 * (.55 + g);
     }
+    if (turn > 0.) c = ramp(heat[0]) * heat[0] * exp(-max(bar(vec3(p.x, .1, p.z), 0), 0.) * 4.) * .13;
     float near = 1.; int i = idOf(p.x);
     near = smoothstep(0., .22, max(bar(vec3(p.x, .05, p.z), i), 0.) + lift[i]);
     col = c * (.65 + g * .7) * mix(.35, 1., near);
     a = 0.;
+    shade = light * .42 * exp(-max(bar(vec3(p.x, .12, p.z), i), 0.) * 5.);
   }
   col += glow;
   col = 1. - exp(-col * 1.35);
   col = pow(col, vec3(.94));
   col += (hash(vec3(gl_FragCoord.xy, 1.)) - .5) / 160.;
   float v = smoothstep(1., .82, abs(uv.x)) * smoothstep(1., .55, abs(uv.y));
-  if (a < .5) { col *= v; a = max(col.r, max(col.g, col.b)); }
+  if (a < .5) { col *= v; a = max(max(col.r, max(col.g, col.b)), shade * v); }
   frag = vec4(max(col, 0.), clamp(a, 0., 1.));
 }`;
 
@@ -131,13 +146,17 @@ function program(gl) {
   return gl.getProgramParameter(prog, gl.LINK_STATUS) ? prog : null;
 }
 
-/** `items` is five projects with `heat` from 0 (cold) to 1. */
-export default function Ingots({ items, selected, onSelect }) {
+/** `items` is up to five projects with `heat` from 0 (cold) to 1. Without `onSelect` it is only a picture. */
+export default function Ingots({ items, selected, onSelect, cols = N, turn = 0, label = 'Projects' }) {
   const canvas = useRef(null);
   const target = useRef(null);
   const wake = useRef(() => {});
   const [flat, setFlat] = useState(false);
-  target.current = items.map((x, i) => ({ heat: x.heat, lift: i === selected ? 0.16 : 0 }));
+  target.current = Array.from({ length: N }, (_, i) => ({
+    heat: items[i]?.heat ?? 0,
+    lift: onSelect && i === selected ? 0.16 : 0,
+    count: items.length,
+  }));
 
   useEffect(() => {
     wake.current();
@@ -157,7 +176,7 @@ export default function Ingots({ items, selected, onSelect }) {
     gl.enableVertexAttribArray(0);
     gl.bindAttribLocation(prog, 0, 'p');
     gl.vertexAttribPointer(gl.getAttribLocation(prog, 'p'), 2, gl.FLOAT, false, 0, 0);
-    const u = Object.fromEntries(['res', 'time', 'heat', 'lift'].map((k) => [k, gl.getUniformLocation(prog, k)]));
+    const u = Object.fromEntries(['res', 'time', 'heat', 'lift', 'count', 'cols', 'turn', 'light'].map((k) => [k, gl.getUniformLocation(prog, k)]));
 
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const now = target.current.map((x) => ({ heat: still ? x.heat : 0, lift: x.lift }));
@@ -178,6 +197,10 @@ export default function Ingots({ items, selected, onSelect }) {
         });
         gl.uniform2f(u.res, el.width, el.height);
         gl.uniform1f(u.time, still ? 0 : (t / 1000) % 1000);
+        gl.uniform1f(u.count, target.current[0].count);
+        gl.uniform1f(u.cols, cols);
+        gl.uniform1f(u.turn, turn);
+        gl.uniform1f(u.light, getTheme() === 'light' ? 1 : 0);
         gl.uniform1fv(u.heat, now.map((n) => n.heat));
         gl.uniform1fv(u.lift, now.map((n) => n.lift));
         gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -208,27 +231,33 @@ export default function Ingots({ items, selected, onSelect }) {
       if (visible) start();
     });
     seen.observe(el);
+    const offTheme = onTheme(start);
     return () => {
       visible = false;
+      offTheme();
       cancelAnimationFrame(raf);
       size.disconnect();
       seen.disconnect();
       wake.current = () => {};
     };
-  }, []);
+  }, [cols, turn]);
+
+  if (flat && !onSelect) return <Ingot heat={items[0].heat} size={220} />;
 
   return (
     <div className={flat ? 'ingots flat' : 'ingots'}>
       <canvas ref={canvas} aria-hidden="true" hidden={flat} />
-      <div className="ingot-row" role="group" aria-label="Example projects">
-        {items.map((x, i) => (
-          <button key={x.name} aria-pressed={i === selected} onClick={() => onSelect(i)} style={{ '--h': x.heat }}>
-            {flat && <i />}
-            <b>{x.name}</b>
-            <span>{x.when}</span>
-          </button>
-        ))}
-      </div>
+      {onSelect && (
+        <div className="ingot-row" role="group" aria-label={label} style={{ '--n': items.length }}>
+          {items.map((x, i) => (
+            <button key={x.id || x.name} aria-pressed={i === selected} onClick={() => onSelect(i)}>
+              {flat && <Ingot heat={x.heat} />}
+              <b>{x.name}</b>
+              <span>{x.when}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

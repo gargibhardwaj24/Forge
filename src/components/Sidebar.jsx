@@ -6,7 +6,9 @@ import { useStore, useToast } from '../store';
 import { useCloud } from '../cloud';
 import { useGitHub } from '../github';
 import { cls, relTime } from '../lib/util';
+import { heatOf, metal } from '../lib/heat';
 import Logo from './Logo';
+import ThemeToggle from './ThemeToggle';
 
 const NAV = [
   { to: '/', label: 'Home', icon: House },
@@ -107,7 +109,7 @@ export default function Sidebar({ path, open, onClose, onSearch }) {
                 href={`#/p/${p.id}`}
                 className={cls('side-project', path === `/p/${p.id}` && 'active')}
               >
-                <span className="side-ring" style={{ '--p': p.progress }} />
+                <span className="side-metal" style={{ '--lo': metal(heatOf(p)).lo, '--hi': metal(heatOf(p)).hi, '--h': heatOf(p) }} />
                 <span className="truncate">{p.name}</span>
               </a>
             ))}
@@ -155,6 +157,7 @@ export default function Sidebar({ path, open, onClose, onSearch }) {
             hidden
             onChange={(e) => e.target.files[0] && importData(e.target.files[0])}
           />
+          <ThemeToggle />
           <button className="foot-btn" onClick={() => setMenu((m) => !m)}>
             {!cloud.user
               ? 'Saved in this browser only'

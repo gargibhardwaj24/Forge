@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { STATUS } from '../lib/constants';
 import { navigate } from '../lib/router';
 import { useStore } from '../store';
+import { getTheme, toggleTheme } from '../lib/theme';
 import { cls } from '../lib/util';
 
 const PAGES = [
@@ -50,8 +51,12 @@ export default function CommandPalette({ open, onClose }) {
     PAGES.filter(([l]) => !ql || l.toLowerCase().includes(ql)).forEach(([l, to]) =>
       out.push({ key: to, label: `Go to ${l}`, hint: 'page', run: () => navigate(to) }),
     );
+    const other = `Switch to ${getTheme() === 'light' ? 'dark' : 'light'} theme`;
+    if (!ql || other.toLowerCase().includes(ql)) out.push({ key: 'theme', label: other, hint: 'theme', run: toggleTheme });
     return out;
-  }, [q, projects, add]);
+    // `open` so the theme label is right each time it opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, projects, add, open]);
 
   if (!open) return null;
 

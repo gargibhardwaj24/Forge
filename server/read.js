@@ -1,9 +1,15 @@
 /*
- * Has a model on Groq judge a repo. Sized for the free plan: 8,000 tokens a minute, 200,000 a day.
+ * Has a model on Groq judge a repo. Sized for the free plan: 8,000 tokens a minute, 200,000 a day, per model.
+ * Groq counts per organization, so more keys from one account add nothing; a second model does.
  * Prompt, evidence and the room kept for the answer must fit in one minute's allowance together.
  */
 export const MODEL = 'openai/gpt-oss-120b';
+/** Takes over once the first has used up its day. */
+export const BACKUP_MODEL = 'openai/gpt-oss-20b';
+/** Per account. Automatic readings stop first, so there are always some left to ask for. */
 export const READS_PER_DAY = 25;
+export const AUTO_READS_PER_DAY = 15;
+const SHORT_WAIT = 120; // seconds; longer means the day's allowance is gone, not the minute's
 /** Time for the per-minute allowance to refill between two readings. */
 export const READ_GAP = 65000;
 const MAX_INPUT = 14000;
@@ -73,9 +79,9 @@ export class ReadError extends Error {
   }
 }
 
-export function requestFor({ project, evidence }) {
+export function requestFor({ project, evidence }, model = MODEL) {
   return {
-    model: MODEL,
+    model,
     max_completion_tokens: MAX_ANSWER,
     reasoning_effort: 'low',
     include_reasoning: false,
@@ -96,7 +102,7 @@ function explain(status, retryAfter) {
   if (status === 413) return new ReadError('This repo’s evidence is too big for your Groq plan.');
   if (status === 429) {
     const wait = Math.ceil(Number(retryAfter)) || 60;
-    return wait <= 120
+    return wait <= SHORT_WAIT
       ? new ReadError('Groq’s free plan reads about one repo a minute. Forge continues shortly.', wait)
       : new ReadError('Groq’s free allowance for today is used up. Forge will try again later.', wait);
   }
@@ -108,17 +114,17 @@ export function makeReader(apiKey) {
     if (typeof evidence !== 'string' || !evidence || evidence.length > MAX_INPUT || !Array.isArray(project?.milestones))
       throw new ReadError('Nothing readable was sent.');
     if (JSON.stringify(project).length > 5000) throw new ReadError('The project’s own details are too long to send.');
-    let res;
-    try {
-      res = await fetch(URL_, {
+    const ask = (model) =>
+      fetch(URL_, {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestFor({ project, evidence })),
+        body: JSON.stringify(requestFor({ project, evidence }, model)),
         signal: AbortSignal.timeout(45000),
+      }).catch(() => {
+        throw new ReadError('Couldn’t reach Groq.');
       });
-    } catch {
-      throw new ReadError('Couldn’t reach Groq.');
-    }
+    let res = await ask(MODEL);
+    if (res.status === 429 && Number(res.headers.get('retry-after')) > SHORT_WAIT) res = await ask(BACKUP_MODEL);
     if (!res.ok) {
       console.error(`Groq ${res.status}: ${(await res.text()).slice(0, 300)}`);
       throw explain(res.status, res.headers.get('retry-after'));

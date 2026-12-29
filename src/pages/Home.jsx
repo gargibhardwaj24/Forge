@@ -1,11 +1,24 @@
 import { ArrowRight, ArrowUpRight, GitCommitHorizontal } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import Capture from '../components/Capture';
+import Ingots from '../components/Ingots';
+import { HeatBar, Ore } from '../components/Metal';
 import Suggestion from '../components/Suggestion';
 import { useGitHub } from '../github';
 import Timeline from '../components/Timeline';
-import { Progress, StatusTag } from '../components/ui';
+import { StatusTag } from '../components/ui';
 import { ACTIVE, STALE_DAYS } from '../lib/constants';
-import { activity, byLastWorked, getNeglected, getNudges, getSuggestions, idleDays, lastContext, workDays } from '../lib/insights';
+import { heatOf } from '../lib/heat';
+import {
+  activity,
+  byLastWorked,
+  getNeglected,
+  getNudges,
+  getSuggestions,
+  idleDays,
+  lastContext,
+  workDays,
+} from '../lib/insights';
 import { navigate } from '../lib/router';
 import { useStore, useToast } from '../store';
 import { cls, relTime } from '../lib/util';
@@ -15,53 +28,68 @@ function greeting() {
   return h < 5 ? 'Late night' : h < 12 ? 'Morning' : h < 18 ? 'Afternoon' : 'Evening';
 }
 
-function Spotlight({ p, stale }) {
+const MAX_BARS = 5;
+
+function quiet(p) {
+  const d = workDays(p);
+  return d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days`;
+}
+
+/** Your live projects as metal: hot is recent, dark is forgotten. Tap one to see where you left off. */
+function Hearth({ list, lead }) {
   const { setStatus, snooze } = useStore();
   const toast = useToast();
-  const ctx = lastContext(p);
+  const [picked, setPicked] = useState(null);
+  const items = useMemo(() => list.map((p) => ({ id: p.id, name: p.name, when: quiet(p), heat: heatOf(p) })), [list]);
+  const at = Math.max(
+    0,
+    list.findIndex((p) => p.id === (list.some((x) => x.id === picked) ? picked : lead.id)),
+  );
+  const p = list[at];
   const d = workDays(p);
+  const ctx = lastContext(p);
   const commit = p.github?.latestCommit;
+  const stale = d >= STALE_DAYS;
 
   return (
-    <section className="spotlight">
-      <p className="eyebrow">{stale ? 'Pick up where you left off' : 'Your last session'}</p>
-      <h2 className="spot-title">
-        {stale ? (
-          <>
-            You haven’t worked on <a href={`#/p/${p.id}`}>{p.name}</a> in {d} days.
-          </>
-        ) : (
-          <>
-            <a href={`#/p/${p.id}`}>{p.name}</a>, {relTime(p.lastWorkedAt || p.createdAt)}.
-          </>
+    <section className="hearth">
+      <Ingots
+        items={items}
+        selected={at}
+        onSelect={(i) => setPicked(list[i].id)}
+        label="Projects in motion"
+        cols={list.length === 1 ? 3.6 : 5}
+        turn={list.length === 1 ? 0.95 : 0}
+      />
+      <div className="hearth-now">
+        <p className="hearth-text" aria-live="polite">
+          <a href={`#/p/${p.id}`}>{p.name}</a>{' '}
+          {stale
+            ? `has been quiet for ${d} days.`
+            : p.lastWorkedAt
+              ? `was last worked on ${relTime(p.lastWorkedAt)}.`
+              : `was added ${relTime(p.createdAt)}.`}{' '}
+          {ctx ? (
+            <>
+              You were on <span className="hl">{ctx}</span>.
+            </>
+          ) : (
+            'Nothing logged yet. Write down the first step and it gets easier.'
+          )}
+        </p>
+        {p.nextAction && (
+          <p className="hearth-next">
+            <ArrowRight size={15} /> Next: {p.nextAction}
+          </p>
         )}
-      </h2>
-      {ctx ? (
-        <p className="spot-ctx">
-          You were working on <span className="hl">{ctx}</span> last time.
-          {stale && ' Want to continue?'}
-        </p>
-      ) : (
-        <p className="spot-ctx">Nothing logged yet. Write down the first step and it gets easier.</p>
-      )}
-      {p.nextAction && (
-        <p className="spot-next">
-          <ArrowRight size={14} /> Next: {p.nextAction}
-        </p>
-      )}
-      {commit && p.currentFocus && (
-        <p className="spot-next">
-          <GitCommitHorizontal size={14} /> Last commit: “{commit.message}” · {relTime(commit.date)}
-        </p>
-      )}
-      <div className="spot-foot">
-        <div className="spot-progress">
-          <span className="mono">{p.progress}%</span>
-          <Progress value={p.progress} />
-        </div>
+        {commit && p.currentFocus && (
+          <p className="hearth-next">
+            <GitCommitHorizontal size={15} /> Last commit: “{commit.message}” · {relTime(commit.date)}
+          </p>
+        )}
         <div className="pills">
           <button className="pill solid" onClick={() => navigate(`/p/${p.id}?log=1`)}>
-            Continue
+            {stale ? 'Pick it back up' : 'Continue'}
           </button>
           {stale && (
             <>
@@ -74,7 +102,13 @@ function Spotlight({ p, stale }) {
               >
                 Pause it
               </button>
-              <button className="pill ghost" onClick={() => snooze(p.id)}>
+              <button
+                className="pill ghost"
+                onClick={() => {
+                  snooze(p.id);
+                  toast(`Okay, not today for ${p.name}`);
+                }}
+              >
                 Not today
               </button>
             </>
@@ -82,6 +116,29 @@ function Spotlight({ p, stale }) {
         </div>
       </div>
     </section>
+  );
+}
+
+function Headline({ lead, any }) {
+  if (!any)
+    return (
+      <h1>
+        {greeting()}. <em>What are you making?</em>
+      </h1>
+    );
+  if (!lead)
+    return (
+      <h1>
+        Nothing’s in the fire. <em>Light something.</em>
+      </h1>
+    );
+  return (
+    <h1>
+      {greeting()}.{' '}
+      <em>
+        {lead.name} is {workDays(lead) >= STALE_DAYS ? 'going cold.' : 'still hot.'}
+      </em>
+    </h1>
   );
 }
 
@@ -97,21 +154,19 @@ export default function Home() {
   const gh = useGitHub();
 
   const fresh = active.find((p) => idleDays(p) < STALE_DAYS);
-  const [lead, ...more] = nudges;
+  const lead = nudges[0] || fresh || active[0];
+  // Anything asking for attention gets a bar first, then the most recent work. Shown hottest to coldest.
+  const bars = [...new Set([...nudges, ...active])].slice(0, MAX_BARS).sort((a, b) => workDays(a) - workDays(b));
+  const more = nudges.slice(MAX_BARS);
   const vault = ideas.length ? ideas[new Date().getDate() % ideas.length] : null;
 
   return (
     <div className="page home">
       <header className="home-head">
-        <p className="eyebrow mono">
-          {new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
-        </p>
-        <h1>
-          {greeting()}, <span className="accent">builder.</span>
-        </h1>
+        <Headline lead={lead} any={projects.length > 0} />
         <p className="lede">
-          {active.filter((p) => p.status === 'building').length} building · {ideas.length} ideas waiting ·{' '}
-          {shipped} shipped
+          {active.filter((p) => p.status === 'building').length} building · {ideas.length} ideas waiting · {shipped}{' '}
+          shipped
           <span className="faint">
             {' · '}
             {gh.connected ? (
@@ -126,6 +181,8 @@ export default function Home() {
           </span>
         </p>
       </header>
+
+      {lead && <Hearth list={bars} lead={lead} />}
 
       <Capture />
 
@@ -147,8 +204,6 @@ export default function Home() {
           ))}
         </div>
       )}
-
-      {lead ? <Spotlight p={lead} stale /> : fresh && <Spotlight p={fresh} />}
 
       {more.length > 0 && (
         <ul className="drift">
@@ -179,6 +234,7 @@ export default function Home() {
 
       {projects.length === 0 ? (
         <section className="first">
+          <Ore id="first" size={210} />
           <h2>Start with something you’re already building.</h2>
           <p className="muted">
             {gh.connected
@@ -190,64 +246,69 @@ export default function Home() {
           </a>
         </section>
       ) : (
-      <div className="home-cols">
-        <section>
-          <div className="section-head">
-            <h3>In motion</h3>
-            <a href="#/ongoing" className="muted small">
-              All ongoing
-            </a>
-          </div>
-          {active.length === 0 ? (
-            <p className="muted">Nothing in motion. Pick an idea and give it a first step.</p>
-          ) : (
-            <ul className="rows">
-              {active.map((p) => {
-                const idle = idleDays(p);
-                return (
-                  <li key={p.id}>
-                    <a href={`#/p/${p.id}`} className="row">
-                      <div className="row-main">
-                        <div className="row-title">
-                          <span>{p.name}</span>
-                          <StatusTag status={p.status} />
-                        </div>
-                        <p className="row-sub truncate">
-                          {p.nextAction ? <>Next: {p.nextAction}</> : <span className="faint">No next action set</span>}
-                        </p>
-                      </div>
-                      <div className="row-meta">
-                        <Progress value={p.progress} thin />
-                        <span className={cls('mono small', idle >= STALE_DAYS ? 'warn' : 'faint')}>
-                          {relTime(p.lastWorkedAt || p.createdAt)}
-                        </span>
-                      </div>
-                    </a>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-          {vault && (
-            <div className="vault">
-              <p className="eyebrow">From the idea vault</p>
-              <a href={`#/p/${vault.id}`} className="vault-name">
-                {vault.name}
+        <div className="home-cols">
+          <section>
+            <div className="section-head">
+              <h3>In motion</h3>
+              <a href="#/ongoing" className="muted small">
+                All ongoing
               </a>
-              {vault.description && <p className="muted">{vault.description}</p>}
-              <p className="faint small mono">captured {relTime(vault.createdAt)}</p>
             </div>
-          )}
-        </section>
+            {active.length === 0 ? (
+              <p className="muted">Nothing in motion. Pick an idea and give it a first step.</p>
+            ) : (
+              <ul className="rows">
+                {active.map((p) => {
+                  const idle = idleDays(p);
+                  return (
+                    <li key={p.id}>
+                      <a href={`#/p/${p.id}`} className="row">
+                        <div className="row-main">
+                          <div className="row-title">
+                            <span>{p.name}</span>
+                            <StatusTag status={p.status} />
+                          </div>
+                          <p className="row-sub truncate">
+                            {p.nextAction ? (
+                              <>Next: {p.nextAction}</>
+                            ) : (
+                              <span className="faint">No next action set</span>
+                            )}
+                          </p>
+                        </div>
+                        <div className="row-meta">
+                          <HeatBar value={p.progress} heat={heatOf(p)} size="sm" />
+                          <span className={cls('mono small', idle >= STALE_DAYS ? 'warn' : 'faint')}>
+                            {relTime(p.lastWorkedAt || p.createdAt)}
+                          </span>
+                        </div>
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
-        <section>
-          <div className="section-head">
-            <h3>Lately</h3>
-          </div>
-          {recent.length ? <Timeline events={recent} showProject /> : <p className="muted">No activity yet.</p>}
-        </section>
-      </div>
+            {vault && (
+              <a href={`#/p/${vault.id}`} className="vault">
+                <Ore id={vault.id} size={104} />
+                <span>
+                  <span className="eyebrow">An idea still waiting</span>
+                  <span className="vault-name">{vault.name}</span>
+                  {vault.description && <span className="muted">{vault.description}</span>}
+                  <span className="faint small">captured {relTime(vault.createdAt)}</span>
+                </span>
+              </a>
+            )}
+          </section>
+
+          <section>
+            <div className="section-head">
+              <h3>Lately</h3>
+            </div>
+            {recent.length ? <Timeline events={recent} showProject /> : <p className="muted">No activity yet.</p>}
+          </section>
+        </div>
       )}
     </div>
   );

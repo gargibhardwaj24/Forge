@@ -2,7 +2,7 @@ import { useId } from 'react';
 
 // Three bars of metal, hot to cold, that read as an F. public/favicon.svg is the same drawing on a dark tile.
 const BARS = [
-  { d: 'M5.6 4.6h22l-2.5 5.8H5.6z', from: '#ffb873', to: '#fff0cf' },
+  { d: 'M5.6 4.6h22l-2.5 5.8H5.6z', from: '#ffb873', to: 'var(--mark-hi)' },
   { d: 'M5.6 13.1h15.6l-2.5 5.8H5.6z', from: '#ee4d7b', to: '#ff9d5a' },
   { d: 'M5.6 21.6h8.8l-2.5 5.8H5.6z', from: '#84396b', to: '#c14a7a' },
 ];
@@ -15,7 +15,7 @@ export function Mark({ size = 26 }) {
         {BARS.map((b, i) => (
           <linearGradient key={b.d} id={`${id}${i}`}>
             <stop stopColor={b.from} />
-            <stop offset="1" stopColor={b.to} />
+            <stop offset="1" style={{ stopColor: b.to }} />
           </linearGradient>
         ))}
       </defs>

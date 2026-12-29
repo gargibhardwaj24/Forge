@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { gatherEvidence } from './lib/evidence';
-import { readerContext, readingDue } from './lib/reading';
+import { nextReading, readerContext } from './lib/reading';
 import { GitHubError, adoptsSignIn, collect, getRate, listRepos, whoami } from './lib/github';
 import { takeGitHubToken, useCloud } from './cloud';
 import { useStore, useToast } from './store';
@@ -9,7 +9,17 @@ import { nowISO } from './lib/util';
 // Kept apart from project data so backups never contain the token.
 const KEY = 'forge:github';
 const READ_GAP_MS = 65 * 1000; // the AI's free plan allows about one repo a minute
-const AUTO_SYNC_MS = 10 * 60 * 1000;
+const READ_RETRY_MS = 60 * 60 * 1000; // after a failure
+const AUTO_SYNC_MS = 30 * 60 * 1000;
+const CHECK_MS = 5 * 60 * 1000;
+const GITHUB_RESERVE = 20; // requests kept for things you ask for yourself
+const NO_REPOS = [];
+
+/** When GitHub's hourly allowance refills, if it is nearly gone. */
+const githubLowUntil = () => {
+  const r = getRate();
+  return r && r.remaining < GITHUB_RESERVE && r.reset > Date.now() ? r.reset : 0;
+};
 const Ctx = createContext(null);
 
 function load() {
@@ -25,15 +35,16 @@ export function GitHubProvider({ children }) {
   const toast = useToast();
   const { settings, saveSettings, saveServerToken, signOuts, user, syncedAt, readRepo } = useCloud();
   const [cfg, setCfg] = useState(load);
-  const [repos, setRepos] = useState([]);
+  const repos = cfg.repos || NO_REPOS;
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(0);
   const [reading, setReading] = useState(null); // id of the project being read
   const [readError, setReadError] = useState('');
   const readBusy = useRef(false);
-  const readHalted = useRef(false);
-  const [readAfter, setReadAfter] = useState(0);
+  const triedAt = useRef(0);
+  const [unreadable, setUnreadable] = useState([]); // repos with nothing to read, so they don't hold up the rest
+  const readAfter = cfg.readAfter || 0;
 
   const cfgRef = useRef(cfg);
   const projectsRef = useRef(projects);
@@ -57,14 +68,13 @@ export function GitHubProvider({ children }) {
       const c = cfgRef.current;
       if (!c.username || busy.current) return;
       busy.current = true;
-      readHalted.current = false;
+      triedAt.current = Date.now();
       setSyncing(true);
       setError('');
       try {
         const { repos: list, updates } = await collect(c, projectsRef.current);
-        setRepos(list);
         if (updates.length) githubSync(updates);
-        save({ ...cfgRef.current, lastSyncAt: nowISO() });
+        save({ ...cfgRef.current, repos: list, lastSyncAt: nowISO() });
         if (announce) toast(`Synced ${updates.length} linked ${updates.length === 1 ? 'repo' : 'repos'}`);
       } catch (e) {
         setError(e instanceof GitHubError ? e.message : 'Sync failed.');
@@ -77,54 +87,63 @@ export function GitHubProvider({ children }) {
   );
 
   const read = useCallback(
-    async (id) => {
+    async (id, { auto = false } = {}) => {
       const p = projectsRef.current.find((x) => x.id === id);
       if (!p?.github?.repo || readBusy.current) return;
       readBusy.current = true;
       setReading(id);
       setReadError('');
+      // Kept in this browser, so reloading the page doesn't start the queue over.
+      const pause = (ms) => save({ ...cfgRef.current, readAfter: Date.now() + ms });
       try {
+        const low = githubLowUntil();
+        if (auto && low) return pause(low - Date.now());
         const evidence = await gatherEvidence(p, cfgRef.current.token);
-        if (!evidence) throw new Error(`${p.github.repo} has no commits to read yet.`);
+        if (!evidence) {
+          setUnreadable((x) => [...x, `${id}:${p.github.pushedAt}`]);
+          if (!auto) setReadError(`${p.github.repo} has no commits to read yet.`);
+          return undefined;
+        }
         const { text, ...facts } = evidence;
-        const result = await readRepo({ project: readerContext(p), evidence: text });
+        const result = await readRepo({ project: readerContext(p), evidence: text, auto });
         applyReading(id, { ...result, ...facts, repo: p.github.repo, pushedAt: p.github.pushedAt });
-        readHalted.current = false;
-        setReadAfter(Date.now() + READ_GAP_MS);
+        pause(READ_GAP_MS);
       } catch (e) {
-        // A short wait is just pacing. Anything else stops until the next sync, so failures don't repeat.
-        if (e.retryAfter && e.retryAfter <= 120) setReadAfter(Date.now() + (e.retryAfter + 2) * 1000);
-        else readHalted.current = true;
+        pause(e.retryAfter ? (e.retryAfter + 2) * 1000 : READ_RETRY_MS);
         setReadError(e.message);
       } finally {
         readBusy.current = false;
         setReading(null);
       }
+      return undefined;
     },
-    [readRepo, applyReading],
+    [readRepo, applyReading, save],
   );
 
-  // Whenever a repo has new pushes, have it read. One at a time; finishing one re-runs this for the next.
+  // When a repo has new work and the session is over, have it read. One at a time; finishing one re-runs this for the next.
   useEffect(() => {
-    if (!user || !syncedAt || !cfg.username || syncing || reading || readHalted.current) return undefined;
-    const due = projects.find(readingDue);
-    if (!due) return undefined;
-    const t = setTimeout(() => read(due.id), Math.max(0, readAfter - Date.now()));
+    if (!user || !syncedAt || !cfg.username || syncing || reading) return undefined;
+    const next = nextReading(projects.filter((p) => !unreadable.includes(`${p.id}:${p.github?.pushedAt}`)));
+    if (!next) return undefined;
+    const t = setTimeout(() => read(next.p.id, { auto: true }), Math.max(0, next.at - Date.now(), readAfter - Date.now()));
     return () => clearTimeout(t);
-  }, [projects, user, syncedAt, cfg.username, syncing, reading, read, readAfter]);
+  }, [projects, user, syncedAt, cfg.username, syncing, reading, read, readAfter, unreadable]);
 
-  // Keep Forge current without asking: on open, and whenever you come back to the tab.
+  // Keep Forge current without asking, while it is on screen. One request, plus a few per repo with new pushes.
   useEffect(() => {
     const maybe = () => {
       const c = cfgRef.current;
-      if (!c.username) return;
-      if (!c.lastSyncAt || Date.now() - new Date(c.lastSyncAt).getTime() > AUTO_SYNC_MS) sync();
-      else if (!repos.length) sync();
+      if (!c.username || document.hidden || githubLowUntil()) return;
+      const last = Math.max(triedAt.current, c.lastSyncAt ? new Date(c.lastSyncAt).getTime() : 0);
+      if ((!c.repos && !triedAt.current) || Date.now() - last > AUTO_SYNC_MS) sync();
     };
     maybe();
+    const t = setInterval(maybe, CHECK_MS);
     window.addEventListener('focus', maybe);
-    return () => window.removeEventListener('focus', maybe);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('focus', maybe);
+    };
   }, [sync]);
 
   // After an import, sync once the new projects are in state.
@@ -161,7 +180,6 @@ export function GitHubProvider({ children }) {
 
   const disconnect = useCallback(() => {
     save({});
-    setRepos([]);
     setError('');
     saveSettings({ github_username: null });
     if (settings?.github_token_saved) saveServerToken('').catch(() => {});
@@ -187,7 +205,6 @@ export function GitHubProvider({ children }) {
     if (!signOuts) return;
     linkedFor.current = null;
     save({});
-    setRepos([]);
   }, [signOuts, save]);
 
   const importRepos = useCallback(
@@ -216,10 +233,11 @@ export function GitHubProvider({ children }) {
       importRepos,
       reading,
       readError,
+      readAfter,
       read,
       requestSync: () => setPending((n) => n + 1),
     }),
-    [cfg, repos, syncing, error, sync, connect, disconnect, importRepos, reading, readError, read],
+    [cfg, repos, syncing, error, sync, connect, disconnect, importRepos, reading, readError, readAfter, read],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

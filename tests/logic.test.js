@@ -3,10 +3,11 @@ import { buildDigest } from '../server/digest';
 import { applyChanges, syncOnce } from '../src/lib/cloudsync';
 import { cleanCommit, focusDraft, focusFrom, nextDraft } from '../src/lib/drafts';
 import { adoptsSignIn, applyGitHub } from '../src/lib/github';
+import { heatAt, metal } from '../src/lib/heat';
 import { lastContext } from '../src/lib/insights';
 import { merge3 } from '../src/lib/merge';
 import { fit, redact } from '../src/lib/evidence';
-import { applyReading, readingDue } from '../src/lib/reading';
+import { applyReading, nextReading, readingDue, readingDueAt } from '../src/lib/reading';
 import { isUntouchedSample, seed } from '../src/lib/seed';
 import { nowISO, withProgress } from '../src/lib/util';
 import { ago, commit, project, repo } from './helpers';
@@ -225,13 +226,33 @@ describe('AI reading applied', () => {
     );
     expect(p.milestones.map((m) => [m.id, m.done])).toEqual([['a', true], ['b', true], ['ai:new', false]]);
   });
-  it('is due once per push, at most hourly', () => {
-    const p = go({});
-    expect(readingDue(project({ github }))).toBe(true);
-    expect(readingDue(p)).toBe(false);
-    const pushed = { ...p, github: { ...github, pushedAt: 'v3' } };
-    expect(readingDue(pushed)).toBe(false);
-    expect(readingDue({ ...pushed, reading: { ...p.reading, at: ago(0.1) } })).toBe(true);
+  it('is read when there is new work, once the session is over, at most twice a day', () => {
+    const hours = (h) => ago(h / 24);
+    const at = (pushed, read, messages = ['Add login'], more = {}) => {
+      const commits = [...messages.map((message, n) => ({ sha: `n${n}`, message })), { sha: 'old', message: 'Start' }];
+      return project({
+        github: { repo: 'me/spyder', pushedAt: pushed, latestCommit: { sha: commits[0].sha } },
+        reading: { sha: 'old', pushedAt: hours(40), at: read },
+        timeline: [{ id: 'c', type: 'commits', at: pushed, meta: { shas: commits.map((c) => c.sha), commits } }],
+        ...more,
+      });
+    };
+    expect(readingDue(project({ github: { repo: 'me/spyder', pushedAt: hours(0) } }))).toBe(true); // never read
+    expect(readingDue(go({}))).toBe(false); // nothing pushed since
+    expect(readingDue(at(hours(1), hours(13)))).toBe(true);
+    expect(readingDue(at(hours(0.2), hours(13)))).toBe(false); // still pushing
+    expect(readingDue(at(hours(1), hours(3)))).toBe(false); // read this morning
+    expect(readingDueAt(at(hours(1), hours(3))) - Date.now()).toBeGreaterThan(8 * 3600000);
+    // Nothing that could change the verdict: housekeeping only, or a push without commits.
+    expect(readingDueAt(at(hours(1), hours(13), ['chore(deps): bump vite', 'Merge branch main']))).toBe(Infinity);
+    expect(readingDue(at(hours(1), hours(13), ['chore: tidy', 'Build the login page']))).toBe(true);
+    expect(readingDueAt(at(hours(1), hours(13), []))).toBe(Infinity);
+    expect(readingDueAt(at(hours(1), hours(13), ['Add login'], { status: 'archived' }))).toBe(Infinity);
+
+    const [older, newer, later] = [at(hours(5), hours(20)), at(hours(1), hours(20)), at(hours(1), hours(3))];
+    expect(nextReading([later, older, newer]).p).toBe(newer);
+    expect(nextReading([go({}), later]).p).toBe(later);
+    expect(nextReading([go({})])).toBeNull();
   });
   it('fits the evidence in the budget, giving spare room to long sections', () => {
     const text = fit([{ title: 'A', weight: 1, body: 'short' }, { title: 'B', weight: 1, body: 'b'.repeat(9000) }, { title: 'C', weight: 1, body: '' }], 3000);
@@ -243,5 +264,15 @@ describe('AI reading applied', () => {
   it('removes secrets from what is sent', () => {
     const fake = `ghp_${'a'.repeat(30)}`;
     expect(redact(`x ${fake} mongodb://bob:pw123@host/db`)).toBe('x [redacted] mongodb://bob:[redacted]@host/db');
+  });
+});
+
+describe('heat', () => {
+  it('cools steadily from today to four months', () => {
+    const heat = [0, 1, 4, 10, 19, 30, 42, 80, 119, 120, 900].map(heatAt);
+    expect(heat[0]).toBe(1);
+    expect(heat.at(-1)).toBe(0);
+    expect(heat).toEqual([...heat].sort((a, b) => b - a));
+    for (const h of [0, 0.2, 0.5, 1]) expect(metal(h).lo).toMatch(/^rgb\(\d+ \d+ \d+\)$/);
   });
 });

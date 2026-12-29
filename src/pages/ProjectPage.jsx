@@ -1,15 +1,18 @@
 import { Check, ChevronRight, GitCommitHorizontal, Github, Pause, Play, Plus, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import Ingots from '../components/Ingots';
+import { HeatBar, Piece } from '../components/Metal';
 import Suggestion from '../components/Suggestion';
 import Timeline from '../components/Timeline';
 import { useCloud } from '../cloud';
 import { useGitHub } from '../github';
 import { commitDays, localDay, parseRepo } from '../lib/github';
-import { AutoTextarea, Empty, Inline, LinkIcon, Progress } from '../components/ui';
+import { AutoTextarea, Empty, Inline, LinkIcon } from '../components/ui';
 import { ACTIVE, GROUPS, LIFECYCLE, STALE_DAYS, STATUS, STATUS_ORDER, groupOf } from '../lib/constants';
 import { nextDraft } from '../lib/drafts';
+import { heatOf, heatWord } from '../lib/heat';
 import { idleDays, lastContext, workDays } from '../lib/insights';
-import { readingDue } from '../lib/reading';
+import { readingDueAt } from '../lib/reading';
 import { navigate } from '../lib/router';
 import { useStore, useToast } from '../store';
 import { cls, daysSince, fmtDate, linkMeta, normalizeUrl, relTime } from '../lib/util';
@@ -42,7 +45,12 @@ function Lifecycle({ p }) {
         {LIFECYCLE.map((s, i) => (
           <li key={s}>
             <button
-              className={cls('step', i < idx && 'past', i === idx && 'now', i === idx && p.status === 'paused' && 'paused')}
+              className={cls(
+                'step',
+                i < idx && 'past',
+                i === idx && 'now',
+                i === idx && p.status === 'paused' && 'paused',
+              )}
               onClick={() => go(s)}
               title={`Set status: ${STATUS[s].label}`}
             >
@@ -97,12 +105,17 @@ function Reading({ p }) {
   const r = p.reading;
   if (!p.github?.repo || p.github.missing || p.status === 'archived') return null;
   const busy = gh.reading === p.id;
-  const queued = !busy && !gh.readError && readingDue(p);
+  const next = Math.max(readingDueAt(p), gh.readAfter);
+  const at = new Date(next);
+  const soon = next - Date.now() < 120000;
 
   if (!user)
     return configured ? (
       <p className="reading-foot faint">
-        <a href="#/account" className="u">Sign in</a> and Forge reads this repo to work out its stage and progress.
+        <a href="#/account" className="u">
+          Sign in
+        </a>{' '}
+        and Forge reads this repo to work out its stage and progress.
       </p>
     ) : null;
 
@@ -121,9 +134,14 @@ function Reading({ p }) {
           ? 'Reading the repo…'
           : r
             ? `Read from the repo ${relTime(r.at)}${r.confidence === 'low' ? ', but there wasn’t much to go on' : ''}`
-            : queued
-              ? 'In line to be read, about one repo a minute'
-              : 'Not read yet'}
+            : 'Not read yet'}
+        {!busy &&
+          next < Infinity &&
+          (soon
+            ? ' · in line to be read'
+            : ` · ${r ? 'new work gets' : 'will be'} read around ${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${
+                at.toDateString() === new Date().toDateString() ? '' : ' tomorrow'
+              }`)}
         {!busy && (
           <button className="link-btn" disabled={Boolean(gh.reading)} onClick={() => gh.read(p.id)}>
             {r ? 'Read again' : 'Read it now'}
@@ -450,7 +468,11 @@ function Props({ p }) {
       <dl>
         <dt>Status</dt>
         <dd>
-          <select value={p.status} onChange={(e) => setStatus(p.id, e.target.value)} className={`sel tone-${STATUS[p.status].tone}`}>
+          <select
+            value={p.status}
+            onChange={(e) => setStatus(p.id, e.target.value)}
+            className={`sel tone-${STATUS[p.status].tone}`}
+          >
             {STATUS_ORDER.map((s) => (
               <option key={s} value={s}>
                 {STATUS[s].label}
@@ -463,26 +485,26 @@ function Props({ p }) {
         <dd>
           {auto ? (
             <div className="prog">
-              <Progress value={p.progress} />
+              <HeatBar value={p.progress} heat={heatOf(p)} />
               <span className="mono">{p.progress}%</span>
             </div>
           ) : (
-          <div className="prog">
-          <input
-            type="range"
-            min="0"
-            max="100"
-            step="5"
-            value={prog}
-            style={{ '--v': `${prog}%` }}
-            onChange={(e) => setProg(Number(e.target.value))}
-            onPointerUp={commit}
-            onKeyUp={commit}
-            onBlur={commit}
-            aria-label="Progress"
-          />
-          <span className="mono">{prog}%</span>
-          </div>
+            <div className="prog">
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value={prog}
+                style={{ '--v': `${prog}%` }}
+                onChange={(e) => setProg(Number(e.target.value))}
+                onPointerUp={commit}
+                onKeyUp={commit}
+                onBlur={commit}
+                aria-label="Progress"
+              />
+              <span className="mono">{prog}%</span>
+            </div>
           )}
           {source && p.status !== 'shipped' && (
             <button className="link-btn muted small" onClick={() => update(p.id, { manualProgress: auto })}>
@@ -578,6 +600,32 @@ function EmailAction({ p, to }) {
   );
 }
 
+/** The project as an object: ore for an idea, a bar that heats up when you work on it, polished once shipped. */
+function Hero({ p }) {
+  const live = ['planned', 'building', 'paused'].includes(p.status);
+  const heat = heatOf(p);
+  const items = useMemo(() => [{ name: p.name, heat }], [p.name, heat]);
+  const when = p.lastWorkedAt ? relTime(p.lastWorkedAt) : null;
+  return (
+    <figure className="hero-metal">
+      {live ? <Ingots items={items} cols={2.1} turn={0.95} /> : <Piece p={p} size={230} />}
+      <figcaption>
+        {p.status === 'idea' ? (
+          'Raw idea'
+        ) : p.status === 'shipped' ? (
+          'Finished'
+        ) : p.status === 'archived' ? (
+          'Gone cold'
+        ) : (
+          <>
+            <b>{p.progress}%</b> {heatWord(heat)}, {when ? `worked on ${when}` : 'not worked on yet'}
+          </>
+        )}
+      </figcaption>
+    </figure>
+  );
+}
+
 export default function ProjectPage({ id, query }) {
   const { projects, update } = useStore();
   const cloud = useCloud();
@@ -619,14 +667,24 @@ export default function ProjectPage({ id, query }) {
         <span className="truncate">{p.name}</span>
       </nav>
 
-      <Inline value={p.name} onCommit={(t) => update(p.id, { name: t })} className="title-input" allowEmpty={false} />
-      <Inline
-        value={p.description}
-        onCommit={(t) => update(p.id, { description: t })}
-        placeholder="One line on what this is and why it should exist"
-        className="desc-input"
-        multiline
-      />
+      <header className="project-head">
+        <div>
+          <Inline
+            value={p.name}
+            onCommit={(t) => update(p.id, { name: t })}
+            className="title-input"
+            allowEmpty={false}
+          />
+          <Inline
+            value={p.description}
+            onCommit={(t) => update(p.id, { description: t })}
+            placeholder="One line on what this is and why it should exist"
+            className="desc-input"
+            multiline
+          />
+        </div>
+        <Hero p={p} />
+      </header>
 
       <Lifecycle p={p} />
       <Suggestion p={p} />
@@ -651,7 +709,6 @@ export default function ProjectPage({ id, query }) {
       <div className="project-grid">
         <div className="project-main">
           {p.status !== 'archived' && <NowPanel p={p} autoLog={query.get('log') === '1'} />}
-          {p.status === 'shipped' && <Progress value={100} />}
           <Milestones p={p} />
           <Notes p={p} />
           <section className="block">

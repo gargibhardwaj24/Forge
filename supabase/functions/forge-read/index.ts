@@ -55,7 +55,10 @@ function makeDb(url, key, fetchImpl = fetch) {
 
 // server/read.js
 var MODEL = "openai/gpt-oss-120b";
+var BACKUP_MODEL = "openai/gpt-oss-20b";
 var READS_PER_DAY = 25;
+var AUTO_READS_PER_DAY = 15;
+var SHORT_WAIT = 120;
 var MAX_INPUT = 14e3;
 var MAX_ANSWER = 2600;
 var URL_ = "https://api.groq.com/openai/v1/chat/completions";
@@ -113,9 +116,9 @@ var ReadError = class extends Error {
     this.retryAfter = retryAfter;
   }
 };
-function requestFor({ project, evidence }) {
+function requestFor({ project, evidence }, model = MODEL) {
   return {
-    model: MODEL,
+    model,
     max_completion_tokens: MAX_ANSWER,
     reasoning_effort: "low",
     include_reasoning: false,
@@ -141,7 +144,7 @@ function explain(status, retryAfter) {
   if (status === 413) return new ReadError("This repo\u2019s evidence is too big for your Groq plan.");
   if (status === 429) {
     const wait = Math.ceil(Number(retryAfter)) || 60;
-    return wait <= 120 ? new ReadError("Groq\u2019s free plan reads about one repo a minute. Forge continues shortly.", wait) : new ReadError("Groq\u2019s free allowance for today is used up. Forge will try again later.", wait);
+    return wait <= SHORT_WAIT ? new ReadError("Groq\u2019s free plan reads about one repo a minute. Forge continues shortly.", wait) : new ReadError("Groq\u2019s free allowance for today is used up. Forge will try again later.", wait);
   }
   return new ReadError(`Groq couldn\u2019t read the repo (error ${status}).`);
 }
@@ -150,17 +153,16 @@ function makeReader(apiKey) {
     if (typeof evidence !== "string" || !evidence || evidence.length > MAX_INPUT || !Array.isArray(project?.milestones))
       throw new ReadError("Nothing readable was sent.");
     if (JSON.stringify(project).length > 5e3) throw new ReadError("The project\u2019s own details are too long to send.");
-    let res;
-    try {
-      res = await fetch(URL_, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(requestFor({ project, evidence })),
-        signal: AbortSignal.timeout(45e3)
-      });
-    } catch {
+    const ask = (model) => fetch(URL_, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(requestFor({ project, evidence }, model)),
+      signal: AbortSignal.timeout(45e3)
+    }).catch(() => {
       throw new ReadError("Couldn\u2019t reach Groq.");
-    }
+    });
+    let res = await ask(MODEL);
+    if (res.status === 429 && Number(res.headers.get("retry-after")) > SHORT_WAIT) res = await ask(BACKUP_MODEL);
     if (!res.ok) {
       console.error(`Groq ${res.status}: ${(await res.text()).slice(0, 300)}`);
       throw explain(res.status, res.headers.get("retry-after"));
@@ -191,8 +193,10 @@ Deno.serve(async (req) => {
     if (!uid) return json({ error: "Sign in first." }, 401);
     if (!env("GROQ_API_KEY")) return json({ error: "No Groq API key is set up yet (see SETUP.md)." }, 503);
     const body = await req.json().catch(() => ({}));
-    if (!await db.claimRead(uid, READS_PER_DAY))
-      return json({ error: `Today\u2019s limit of ${READS_PER_DAY} repo readings is used up. It resets tomorrow.` }, 429);
+    if (!await db.claimRead(uid, body.auto ? AUTO_READS_PER_DAY : READS_PER_DAY)) {
+      const error = body.auto ? "Forge has done its automatic readings for today and carries on tomorrow." : `Today\u2019s limit of ${READS_PER_DAY} repo readings is used up. It resets tomorrow.`;
+      return json({ error, retryAfter: Math.ceil((864e5 - Date.now() % 864e5) / 1e3) }, 429);
+    }
     return json({ reading: await makeReader(env("GROQ_API_KEY"))(body) });
   } catch (e) {
     if (e instanceof ReadError) return json({ error: e.message, retryAfter: e.retryAfter }, e.retryAfter ? 429 : 502);

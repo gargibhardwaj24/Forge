@@ -1,6 +1,6 @@
 /* global Deno */
 import { makeDb, serviceKey } from './db';
-import { READS_PER_DAY, ReadError, makeReader } from './read';
+import { AUTO_READS_PER_DAY, READS_PER_DAY, ReadError, makeReader } from './read';
 
 const env = (k) => Deno.env.get(k) || '';
 const CORS = {
@@ -20,8 +20,13 @@ Deno.serve(async (req) => {
     if (!uid) return json({ error: 'Sign in first.' }, 401);
     if (!env('GROQ_API_KEY')) return json({ error: 'No Groq API key is set up yet (see SETUP.md).' }, 503);
     const body = await req.json().catch(() => ({}));
-    if (!(await db.claimRead(uid, READS_PER_DAY)))
-      return json({ error: `Today’s limit of ${READS_PER_DAY} repo readings is used up. It resets tomorrow.` }, 429);
+    if (!(await db.claimRead(uid, body.auto ? AUTO_READS_PER_DAY : READS_PER_DAY))) {
+      const error = body.auto
+        ? 'Forge has done its automatic readings for today and carries on tomorrow.'
+        : `Today’s limit of ${READS_PER_DAY} repo readings is used up. It resets tomorrow.`;
+      // The count is per UTC day.
+      return json({ error, retryAfter: Math.ceil((86400000 - (Date.now() % 86400000)) / 1000) }, 429);
+    }
     return json({ reading: await makeReader(env('GROQ_API_KEY'))(body) });
   } catch (e) {
     if (e instanceof ReadError) return json({ error: e.message, retryAfter: e.retryAfter }, e.retryAfter ? 429 : 502);
